@@ -4,19 +4,21 @@ import re
 import json
 import time
 import math
-import random
 import asyncio
+import random
 import subprocess
 import urllib.request
 import urllib.parse
+
 from pathlib import Path
 from html import unescape
 
 import edge_tts
 
-# ==========================================
-# PENGATURAN
-# ==========================================
+
+# ==================================================
+# 1. PENGATURAN VIDEO
+# ==================================================
 
 OUTPUT = Path("output")
 VISUAL_DIR = OUTPUT / "visuals"
@@ -30,91 +32,143 @@ FPS = 30
 
 VOICE = "id-ID-ArdiNeural"
 
+MAX_IMAGES = 8
+MIN_IMAGES = 3
+
 API_URL = "https://commons.wikimedia.org/w/api.php"
 
 USER_AGENT = (
-    "ShortsVideoGenerator/1.0 "
+    "YouTubeShortsGenerator/2.0 "
     "(educational video project)"
 )
 
-MAX_IMAGES = 8
+# Efek zoom
+ZOOM_MAX = 1.12
 
-# ==========================================
-# CEK PROGRAM
-# ==========================================
+# Subtitle
+SUBTITLE_WORDS = 5
+
+# Warna dan tampilan subtitle
+FONT_SIZE = 19
+
+
+# ==================================================
+# 2. CEK FFmpeg
+# ==================================================
 
 def check_program(name):
 
-    subprocess.run(
-        [name, "-version"],
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        check=True
-    )
+    try:
+        subprocess.run(
+            [name, "-version"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=True
+        )
+
+    except Exception:
+        raise RuntimeError(
+            name + " belum terpasang."
+        )
 
 
 check_program("ffmpeg")
 check_program("ffprobe")
 
-# ==========================================
-# BACA NASKAH
-# ==========================================
+print("FFmpeg siap.")
+
+
+# ==================================================
+# 3. BACA NASKAH AI
+# ==================================================
 
 script_path = OUTPUT / "script.json"
 
 if not script_path.exists():
     raise FileNotFoundError(
-        "output/script.json tidak ditemukan."
+        "File output/script.json tidak ditemukan."
     )
 
-with open(script_path, encoding="utf-8") as f:
+with open(
+    script_path,
+    encoding="utf-8"
+) as f:
     data = json.load(f)
 
-title = data["title"].strip()
-narration = data["narration"].strip()
+title = str(data.get("title", "")).strip()
+
+narration = str(
+    data.get("narration", "")
+).strip()
 
 queries = data.get("visual_queries", [])
 
 if not title or not narration:
-    raise ValueError("Judul atau narasi kosong.")
-
-if not queries:
     raise RuntimeError(
-        "visual_queries tidak ditemukan. "
-        "Jalankan generate.py versi baru."
+        "Judul atau narasi kosong."
     )
 
-print("Judul:", title)
-print("Jumlah kata kunci:", len(queries))
+# Kompatibilitas jika generate.py belum
+# menghasilkan visual_queries.
+if not queries:
 
-# ==========================================
-# FUNGSI HTTP
-# ==========================================
+    print(
+        "visual_queries tidak ditemukan. "
+        "Membuat kata kunci cadangan."
+    )
+
+    queries = [
+        title + " historical photograph",
+        title + " documentary image",
+        title + " historical illustration",
+        title + " archive photograph",
+        title
+    ]
+
+queries = [
+    str(q).strip()
+    for q in queries
+    if str(q).strip()
+]
+
+print("\nJUDUL:", title)
+print("JUMLAH KATA KUNCI:", len(queries))
+
+
+# ==================================================
+# 4. FUNGSI HTTP
+# ==================================================
 
 def get_json(url):
 
-    request = urllib.request.Request(
-        url,
-        headers={
-            "User-Agent": USER_AGENT
-        }
-    )
-
-    for attempt in range(3):
+    for attempt in range(4):
 
         try:
 
+            request = urllib.request.Request(
+                url,
+                headers={
+                    "User-Agent": USER_AGENT
+                }
+            )
+
             with urllib.request.urlopen(
-                request, timeout=45
+                request,
+                timeout=45
             ) as response:
 
-                return json.loads(response.read())
+                return json.loads(
+                    response.read().decode("utf-8")
+                )
 
         except Exception as e:
 
-            print("Koneksi gagal:", str(e))
+            print(
+                "Koneksi gagal:",
+                str(e)
+            )
 
-            if attempt < 2:
+            if attempt < 3:
                 time.sleep(2 ** attempt)
 
     return {}
@@ -122,37 +176,39 @@ def get_json(url):
 
 def download_file(url, destination):
 
-    request = urllib.request.Request(
-        url,
-        headers={
-            "User-Agent": USER_AGENT
-        }
-    )
-
     for attempt in range(3):
 
         try:
 
+            request = urllib.request.Request(
+                url,
+                headers={
+                    "User-Agent": USER_AGENT
+                }
+            )
+
             with urllib.request.urlopen(
-                request, timeout=60
+                request,
+                timeout=90
             ) as response:
 
                 content = response.read()
 
             if len(content) < 5000:
                 raise RuntimeError(
-                    "Ukuran gambar terlalu kecil."
+                    "File gambar terlalu kecil."
                 )
 
             destination.write_bytes(content)
 
-            # Pastikan file benar-benar dapat dibaca FFmpeg.
+            # Periksa gambar menggunakan FFprobe.
             subprocess.run(
                 [
                     "ffprobe",
                     "-v", "error",
-                    "-show_entries", "stream=codec_type",
-                    "-of", "default=noprint_wrappers=1",
+                    "-show_entries",
+                    "stream=codec_type,width,height",
+                    "-of", "json",
                     str(destination)
                 ],
                 capture_output=True,
@@ -163,9 +219,14 @@ def download_file(url, destination):
 
         except Exception as e:
 
-            print("Gagal mengunduh gambar:", str(e))
+            print(
+                "Download gagal:",
+                str(e)
+            )
 
-            destination.unlink(missing_ok=True)
+            destination.unlink(
+                missing_ok=True
+            )
 
             if attempt < 2:
                 time.sleep(2 ** attempt)
@@ -173,61 +234,130 @@ def download_file(url, destination):
     return False
 
 
-# ==========================================
-# PEMERIKSAAN LISENSI
-# ==========================================
+# ==================================================
+# 5. PEMBERSIHAN TEKS
+# ==================================================
 
 def clean_text(value):
 
-    value = unescape(str(value))
-    value = re.sub(r"<[^>]+>", "", value)
+    value = unescape(str(value or ""))
+
+    value = re.sub(
+        r"<[^>]+>",
+        "",
+        value
+    )
+
+    value = re.sub(
+        r"\s+",
+        " ",
+        value
+    )
 
     return value.strip()
 
 
+# ==================================================
+# 6. PEMERIKSAAN LISENSI
+# ==================================================
+
 def usable_license(metadata):
 
-    license_name = clean_text(
+    raw = clean_text(
         metadata.get(
             "LicenseShortName", {}
         ).get("value", "")
-    ).lower().strip()
+    )
 
-    # Lisensi yang diperbolehkan.
-    if license_name in (
-        "cc0",
-        "public domain",
-        "public domain mark"
+    license_name = raw.lower().strip()
+
+    # Normalisasi nama lisensi Commons.
+    license_name = license_name.replace(
+        "creative commons attribution-sharealike",
+        "cc by-sa"
+    )
+
+    license_name = license_name.replace(
+        "creative commons attribution",
+        "cc by"
+    )
+
+    license_name = re.sub(
+        r"\s+",
+        " ",
+        license_name
+    )
+
+    # Public domain.
+    if (
+        "public domain" in license_name
+        or license_name == "pd"
+        or license_name == "cc0"
+        or license_name.startswith("cc0 ")
     ):
         return True
 
-    # Creative Commons Attribution dan
-    # Attribution-ShareAlike versi 1 sampai 4.
-    pattern = (
-        r"^cc by(?:-sa)?\s*[1-4]"
-        r"(?:\.\d+)?$"
-    )
+    # CC BY dan CC BY-SA.
+    if re.search(
+        r"^cc by(?:-sa)?\s*[1-4](?:\.\d+)?$",
+        license_name
+    ):
+        return True
 
-    return bool(
-        re.match(pattern, license_name)
-    )
+    # Lisensi GNU FDL.
+    if "gnu free documentation license" in license_name:
+        return True
+
+    # Free Art License.
+    if "free art license" in license_name:
+        return True
+
+    return False
 
 
-# ==========================================
-# CARI GAMBAR WIKIMEDIA COMMONS
-# ==========================================
+# ==================================================
+# 7. VARIASI KATA KUNCI
+# ==================================================
+
+def make_variants(query):
+
+    query = query.strip()
+
+    words = query.split()
+
+    variants = [
+        query,
+        query.replace(" aerial", ""),
+        " ".join(words[:7]),
+        " ".join(words[:5]),
+        " ".join(words[:3])
+    ]
+
+    # Hilangkan duplikat.
+    result = []
+
+    for item in variants:
+
+        item = item.strip()
+
+        if item and item not in result:
+            result.append(item)
+
+    return result
+
+
+# ==================================================
+# 8. PENCARIAN WIKIMEDIA COMMONS
+# ==================================================
 
 def search_images(query):
 
     params = {
         "action": "query",
-        "generator": "search",
-        "gsrsearch": query,
-        "gsrnamespace": 6,
-        "gsrlimit": 15,
-        "prop": "imageinfo",
-        "iiprop": "url|extmetadata",
-        "iiurlwidth": 1200,
+        "list": "search",
+        "srsearch": query,
+        "srnamespace": 6,
+        "srlimit": 30,
         "format": "json"
     }
 
@@ -239,19 +369,58 @@ def search_images(query):
 
     result = get_json(url)
 
-    return list(
-        result.get(
-            "query", {}
-        ).get("pages", {}).values()
+    search_results = (
+        result.get("query", {})
+        .get("search", [])
     )
 
+    if not search_results:
+        return []
 
-# ==========================================
-# DOWNLOAD SEMUA VISUAL
-# ==========================================
+    page_ids = [
+        str(item["pageid"])
+        for item in search_results
+        if item.get("pageid")
+    ]
+
+    if not page_ids:
+        return []
+
+    image_params = {
+        "action": "query",
+        "pageids": "|".join(page_ids),
+        "prop": "imageinfo",
+        "iiprop": "url|extmetadata",
+        "iiurlwidth": 1200,
+        "format": "json"
+    }
+
+    image_url = (
+        API_URL
+        + "?"
+        + urllib.parse.urlencode(image_params)
+    )
+
+    image_result = get_json(image_url)
+
+    pages = list(
+        image_result.get(
+            "query", {}
+        ).get(
+            "pages", {}
+        ).values()
+    )
+
+    return pages
+
+
+# ==================================================
+# 9. MENGUMPULKAN GAMBAR
+# ==================================================
 
 def collect_visuals():
 
+    # Hapus gambar lama.
     for old in VISUAL_DIR.iterdir():
 
         if old.is_file():
@@ -261,172 +430,239 @@ def collect_visuals():
     credits = []
     seen = set()
 
-    for query in queries:
+    for original_query in queries:
 
         if len(images) >= MAX_IMAGES:
             break
 
-        query = str(query).strip()
-
-        if not query:
-            continue
-
-        print("\nMencari visual:", query)
-
-        pages = search_images(query)
-
-        if not pages:
-            print("Tidak ada hasil pencarian.")
-            continue
-
-        random.shuffle(pages)
+        print(
+            "\nMencari visual:",
+            original_query
+        )
 
         found_for_query = False
 
-        for page in pages:
+        for query in make_variants(
+            original_query
+        ):
 
-            if len(images) >= MAX_IMAGES:
+            print(
+                "Kata kunci:",
+                query
+            )
+
+            pages = search_images(query)
+
+            print(
+                "Hasil ditemukan:",
+                len(pages)
+            )
+
+            if not pages:
+                continue
+
+            random.shuffle(pages)
+
+            for page in pages:
+
+                if len(images) >= MAX_IMAGES:
+                    break
+
+                image_info = page.get(
+                    "imageinfo", []
+                )
+
+                if not image_info:
+                    continue
+
+                info = image_info[0]
+
+                metadata = info.get(
+                    "extmetadata", {}
+                )
+
+                license_name = clean_text(
+                    metadata.get(
+                        "LicenseShortName", {}
+                    ).get(
+                        "value",
+                        "Tidak diketahui"
+                    )
+                )
+
+                print(
+                    "Lisensi:",
+                    license_name
+                )
+
+                # Jangan gunakan lisensi
+                # yang tidak dikenal.
+                if not usable_license(metadata):
+
+                    print(
+                        "Lisensi tidak memenuhi syarat."
+                    )
+
+                    continue
+
+                image_url = (
+                    info.get("thumburl")
+                    or info.get("url")
+                )
+
+                if (
+                    not image_url
+                    or image_url in seen
+                ):
+                    continue
+
+                mime = info.get("mime", "")
+
+                if not mime.startswith("image/"):
+                    continue
+
+                number = len(images) + 1
+
+                destination = (
+                    VISUAL_DIR
+                    / f"scene_{number}.jpg"
+                )
+
+                print(
+                    "Mengunduh:",
+                    page.get("title")
+                )
+
+                if not download_file(
+                    image_url,
+                    destination
+                ):
+                    continue
+
+                seen.add(image_url)
+
+                images.append(destination)
+
+                author = clean_text(
+                    metadata.get(
+                        "Artist", {}
+                    ).get(
+                        "value",
+                        "Tidak tercantum"
+                    )
+                )
+
+                source_url = (
+                    "https://commons.wikimedia.org/wiki/"
+                    + urllib.parse.quote(
+                        page.get(
+                            "title", ""
+                        ).replace(" ", "_")
+                    )
+                )
+
+                credits.append({
+                    "file": page.get(
+                        "title", ""
+                    ),
+                    "author": author,
+                    "license": license_name,
+                    "source": source_url
+                })
+
+                print(
+                    "BERHASIL:",
+                    destination
+                )
+
+                found_for_query = True
+
+                # Satu gambar per kata kunci.
                 break
 
-            image_info = page.get(
-                "imageinfo", []
-            )
-
-            if not image_info:
-                continue
-
-            info = image_info[0]
-
-            metadata = info.get(
-                "extmetadata", {}
-            )
-
-            if not usable_license(metadata):
-                continue
-
-            image_url = (
-                info.get("thumburl")
-                or info.get("url")
-            )
-
-            if not image_url or image_url in seen:
-                continue
-
-            mime = info.get("mime", "")
-
-            if not mime.startswith("image/"):
-                continue
-
-            seen.add(image_url)
-
-            extension = {
-                "image/jpeg": ".jpg",
-                "image/png": ".png",
-                "image/webp": ".webp"
-            }.get(mime, ".jpg")
-
-            number = len(images) + 1
-
-            destination = (
-                VISUAL_DIR
-                / f"scene_{number}{extension}"
-            )
-
-            print("Mengunduh:", page.get("title"))
-
-            if not download_file(
-                image_url, destination
-            ):
-                continue
-
-            images.append(destination)
-
-            author = clean_text(
-                metadata.get(
-                    "Artist", {}
-                ).get(
-                    "value",
-                    "Tidak tercantum"
-                )
-            )
-
-            license_name = clean_text(
-                metadata.get(
-                    "LicenseShortName", {}
-                ).get(
-                    "value",
-                    "Tidak tercantum"
-                )
-            )
-
-            source_url = (
-                "https://commons.wikimedia.org/wiki/"
-                + urllib.parse.quote(
-                    page.get("title", "").replace(" ", "_")
-                )
-            )
-
-            credits.append({
-                "file": page.get("title", ""),
-                "author": author,
-                "license": license_name,
-                "source": source_url
-            })
-
-            print("BERHASIL:", destination)
-
-            found_for_query = True
-            break
+            if found_for_query:
+                break
 
         if not found_for_query:
+
             print(
-                "Tidak menemukan gambar berlisensi "
-                "yang sesuai untuk:", query
+                "Gambar tidak ditemukan:",
+                original_query
             )
 
-    # Simpan kredit.
+    # Simpan daftar kredit.
+    credit_path = (
+        OUTPUT / "visual_credits.txt"
+    )
+
     with open(
-        OUTPUT / "visual_credits.txt",
+        credit_path,
         "w",
         encoding="utf-8"
     ) as f:
 
+        f.write(
+            "KREDIT SUMBER GAMBAR\n"
+            "====================\n\n"
+        )
+
         for item in credits:
 
             f.write(
-                "File: " + item["file"] + "\n"
-                + "Author: " + item["author"] + "\n"
-                + "License: " + item["license"] + "\n"
-                + "Source: " + item["source"] + "\n\n"
+                "File: "
+                + item["file"]
+                + "\n"
+            )
+
+            f.write(
+                "Author: "
+                + item["author"]
+                + "\n"
+            )
+
+            f.write(
+                "License: "
+                + item["license"]
+                + "\n"
+            )
+
+            f.write(
+                "Source: "
+                + item["source"]
+                + "\n\n"
             )
 
     return images
 
 
-# ==========================================
-# WAJIB ADA GAMBAR
-# ==========================================
+# ==================================================
+# 10. CARI GAMBAR GRATIS
+# ==================================================
 
 print("\nMENCARI GAMBAR GRATIS...")
 
 images = collect_visuals()
 
-print("\nTotal gambar berhasil:", len(images))
+print(
+    "\nTOTAL GAMBAR BERHASIL:",
+    len(images)
+)
 
-if len(images) < 3:
+if len(images) < MIN_IMAGES:
 
     raise RuntimeError(
-        "VISUAL TIDAK CUKUP! Hanya ditemukan "
+        "VISUAL TIDAK CUKUP! "
+        "Ditemukan hanya "
         + str(len(images))
-        + " gambar. Video tidak dibuat agar "
-        "tidak menghasilkan layar kosong. "
-        "Periksa kata kunci, koneksi, atau lisensi."
+        + " gambar. "
+        "Periksa kata kunci, koneksi, "
+        "dan lisensi Wikimedia Commons."
     )
 
 
-# ==========================================
-# BUAT SUARA
-# ==========================================
+# ==================================================
+# 11. MEMBUAT SUARA NARASI
+# ==================================================
 
 async def create_voice():
 
@@ -442,16 +678,21 @@ async def create_voice():
     )
 
 
-print("\nMEMBUAT NARASI...")
+print("\nMEMBUAT SUARA NARASI...")
 
 asyncio.run(create_voice())
 
 audio_path = OUTPUT / "narration.mp3"
 
+if not audio_path.exists():
+    raise RuntimeError(
+        "Audio narasi gagal dibuat."
+    )
 
-# ==========================================
-# CEK DURASI AUDIO
-# ==========================================
+
+# ==================================================
+# 12. MENGHITUNG DURASI AUDIO
+# ==================================================
 
 def get_duration(path):
 
@@ -459,8 +700,10 @@ def get_duration(path):
         [
             "ffprobe",
             "-v", "error",
-            "-show_entries", "format=duration",
-            "-of", "default=noprint_wrappers=1:nokey=1",
+            "-show_entries",
+            "format=duration",
+            "-of",
+            "default=noprint_wrappers=1:nokey=1",
             str(path)
         ],
         capture_output=True,
@@ -474,32 +717,43 @@ def get_duration(path):
 duration = get_duration(audio_path)
 
 if duration <= 0:
-    raise RuntimeError("Durasi audio tidak valid.")
+    raise RuntimeError(
+        "Durasi audio tidak valid."
+    )
 
-print("Durasi:", round(duration, 2), "detik")
+print(
+    "Durasi narasi:",
+    round(duration, 2),
+    "detik"
+)
 
 
-# ==========================================
-# SUBTITLE OTOMATIS
-# ==========================================
+# ==================================================
+# 13. MEMBUAT SUBTITLE SRT
+# ==================================================
 
 def timestamp(seconds):
 
-    milliseconds = int(round(seconds * 1000))
+    milliseconds = int(
+        round(seconds * 1000)
+    )
 
     hours = milliseconds // 3600000
+
     milliseconds %= 3600000
 
     minutes = milliseconds // 60000
+
     milliseconds %= 60000
 
-    secs = milliseconds // 1000
+    seconds_part = milliseconds // 1000
+
     milliseconds %= 1000
 
     return (
         f"{hours:02}:"
         f"{minutes:02}:"
-        f"{secs:02},"
+        f"{seconds_part:02},"
         f"{milliseconds:03}"
     )
 
@@ -508,18 +762,30 @@ def create_subtitles(text, total_duration):
 
     words = text.split()
 
-    # 5 kata maksimal dalam satu subtitle.
+    if not words:
+        raise RuntimeError(
+            "Narasi kosong, subtitle tidak dapat dibuat."
+        )
+
     chunks = [
-        words[i:i + 5]
-        for i in range(0, len(words), 5)
+        words[i:i + SUBTITLE_WORDS]
+        for i in range(
+            0,
+            len(words),
+            SUBTITLE_WORDS
+        )
     ]
 
     total_words = len(words)
+
     current = 0
 
     blocks = []
 
-    for index, chunk in enumerate(chunks, 1):
+    for index, chunk in enumerate(
+        chunks,
+        1
+    ):
 
         start = total_duration * (
             current / total_words
@@ -553,10 +819,12 @@ subtitle_path = create_subtitles(
     duration
 )
 
+print("Subtitle berhasil dibuat.")
 
-# ==========================================
-# RENDER ADEGAN GAMBAR
-# ==========================================
+
+# ==================================================
+# 14. RENDER ADEGAN GAMBAR
+# ==================================================
 
 scene_count = len(images)
 
@@ -564,47 +832,61 @@ scene_duration = duration / scene_count
 
 scene_files = []
 
-print("\nMERENDER ADEGAN...")
+print("\nMERENDER VISUAL...")
 
 for index, image_path in enumerate(images):
 
     scene_path = (
-        OUTPUT / f"scene_render_{index:02}.mp4"
+        OUTPUT
+        / f"scene_render_{index:02}.mp4"
     )
 
     frames = max(
         1,
-        math.ceil(scene_duration * FPS)
+        math.ceil(
+            scene_duration * FPS
+        )
     )
 
-    zoom = (
+    # Efek zoom perlahan.
+    zoom_filter = (
         "zoompan="
-        "z='min(zoom+0.0006,1.12)':"
+        "z='min(zoom+0.0007,1.12)':"
         "x='iw/2-(iw/zoom/2)':"
         "y='ih/2-(ih/zoom/2)':"
         f"d=1:s={WIDTH}x{HEIGHT}:fps={FPS}"
     )
 
-    filters = (
+    video_filter = (
         f"scale={WIDTH}:{HEIGHT}:"
         "force_original_aspect_ratio=increase,"
         f"crop={WIDTH}:{HEIGHT},"
-        + zoom
+        + zoom_filter
         + ",setsar=1"
     )
 
     command = [
-        "ffmpeg", "-y",
+        "ffmpeg",
+        "-y",
+
         "-loop", "1",
         "-framerate", str(FPS),
+
         "-i", str(image_path),
-        "-vf", filters,
+
+        "-vf", video_filter,
+
         "-frames:v", str(frames),
+
         "-an",
+
         "-c:v", "libx264",
         "-preset", "ultrafast",
+        "-crf", "23",
+
         "-pix_fmt", "yuv420p",
         "-r", str(FPS),
+
         str(scene_path)
     ]
 
@@ -623,9 +905,9 @@ for index, image_path in enumerate(images):
     )
 
 
-# ==========================================
-# GABUNGKAN ADEGAN
-# ==========================================
+# ==================================================
+# 15. GABUNGKAN ADEGAN
+# ==================================================
 
 concat_path = OUTPUT / "concat.txt"
 
@@ -637,16 +919,17 @@ with open(
 
     for scene in scene_files:
 
-        path = scene.resolve()
+        path = str(
+            scene.resolve()
+        ).replace("\\", "/")
 
-        path_text = (
-            str(path)
-            .replace("\\", "/")
-            .replace("'", "'\\''")
+        path = path.replace(
+            "'",
+            "'\\''"
         )
 
         f.write(
-            "file '" + path_text + "'\n"
+            "file '" + path + "'\n"
         )
 
 
@@ -654,33 +937,42 @@ merged_path = OUTPUT / "merged.mp4"
 
 subprocess.run(
     [
-        "ffmpeg", "-y",
+        "ffmpeg",
+        "-y",
+
         "-f", "concat",
         "-safe", "0",
+
         "-i", str(concat_path),
+
         "-c", "copy",
+
         str(merged_path)
     ],
     check=True
 )
 
+print("Semua adegan berhasil digabungkan.")
 
-# ==========================================
-# RENDER SUBTITLE FINAL
-# ==========================================
+
+# ==================================================
+# 16. RENDER SUBTITLE DAN AUDIO FINAL
+# ==================================================
 
 final_path = OUTPUT / "video.mp4"
 
-subtitle_file = (
-    str(subtitle_path.resolve())
-    .replace("\\", "/")
-    .replace(":", "\\:")
-    .replace("'", "\\'")
+subtitle_absolute = str(
+    subtitle_path.resolve()
+).replace("\\", "/")
+
+subtitle_absolute = subtitle_absolute.replace(
+    ":",
+    "\\:"
 )
 
 subtitle_filter = (
     "subtitles=filename='"
-    + subtitle_file
+    + subtitle_absolute
     + "':force_style='"
     "FontName=DejaVu Sans,"
     "FontSize=19,"
@@ -699,38 +991,54 @@ print("\nRENDER VIDEO FINAL...")
 
 subprocess.run(
     [
-        "ffmpeg", "-y",
+        "ffmpeg",
+        "-y",
+
         "-i", str(merged_path),
         "-i", str(audio_path),
+
         "-vf", subtitle_filter,
+
         "-map", "0:v:0",
         "-map", "1:a:0",
+
         "-c:v", "libx264",
         "-preset", "ultrafast",
         "-crf", "23",
+
         "-pix_fmt", "yuv420p",
         "-r", str(FPS),
+
         "-c:a", "aac",
         "-b:a", "160k",
+
         "-shortest",
+
         "-movflags", "+faststart",
+
         str(final_path)
     ],
     check=True
 )
 
 
-# ==========================================
-# VALIDASI HASIL VIDEO
-# ==========================================
+# ==================================================
+# 17. VALIDASI VIDEO
+# ==================================================
 
 check = subprocess.run(
     [
         "ffprobe",
         "-v", "error",
+
         "-show_entries",
         "stream=codec_type,width,height",
+
+        "-show_entries",
+        "format=duration",
+
         "-of", "json",
+
         str(final_path)
     ],
     capture_output=True,
@@ -740,9 +1048,13 @@ check = subprocess.run(
 
 video_info = json.loads(check.stdout)
 
+streams = video_info.get(
+    "streams", []
+)
+
 video_stream = next(
     (
-        s for s in video_info.get("streams", [])
+        s for s in streams
         if s.get("codec_type") == "video"
     ),
     None
@@ -750,15 +1062,20 @@ video_stream = next(
 
 audio_stream = next(
     (
-        s for s in video_info.get("streams", [])
+        s for s in streams
         if s.get("codec_type") == "audio"
     ),
     None
 )
 
-if not video_stream or not audio_stream:
+if not video_stream:
     raise RuntimeError(
-        "Video final tidak memiliki video atau audio."
+        "Video tidak ditemukan dalam file final."
+    )
+
+if not audio_stream:
+    raise RuntimeError(
+        "Audio tidak ditemukan dalam file final."
     )
 
 if (
@@ -766,23 +1083,71 @@ if (
     or video_stream.get("height") != HEIGHT
 ):
     raise RuntimeError(
-        "Resolusi video final tidak sesuai."
+        "Resolusi video tidak sesuai."
+    )
+
+final_duration = float(
+    video_info.get(
+        "format", {}
+    ).get(
+        "duration", 0
+    )
+)
+
+if final_duration <= 0:
+    raise RuntimeError(
+        "Durasi video final tidak valid."
+    )
+
+if not final_path.exists():
+    raise RuntimeError(
+        "File video tidak ditemukan."
+    )
+
+if final_path.stat().st_size < 10000:
+    raise RuntimeError(
+        "Ukuran video terlalu kecil."
     )
 
 
-# ==========================================
-# SELESAI
-# ==========================================
+# ==================================================
+# 18. SELESAI
+# ==================================================
 
-print("\n================================")
-print("VIDEO SHORTS BERHASIL DIBUAT!")
-print("================================")
+print("\n====================================")
+print("VIDEO YOUTUBE SHORTS BERHASIL!")
+print("====================================")
 
 print("Judul:", title)
+
 print("Visual:", len(images))
-print("Durasi:", round(duration, 2), "detik")
-print("Resolusi:", WIDTH, "x", HEIGHT)
-print("Subtitle: Aktif")
-print("Audio: Aktif")
+
+print(
+    "Durasi:",
+    round(final_duration, 2),
+    "detik"
+)
+
+print(
+    "Resolusi:",
+    WIDTH,
+    "x",
+    HEIGHT
+)
+
+print("Subtitle: AKTIF")
+
+print("Narasi:", VOICE)
+
+print("Efek zoom: AKTIF")
+
+print("Lisensi: DIPERIKSA")
+
 print("File:", final_path)
-print("Kredit:", OUTPUT / "visual_credits.txt")
+
+print(
+    "Kredit:",
+    OUTPUT / "visual_credits.txt"
+)
+
+print("====================================")
