@@ -4,6 +4,7 @@ import json
 import time
 import math
 import shutil
+import base64
 import hashlib
 import asyncio
 import random
@@ -62,9 +63,49 @@ PEXELS_API_KEY = os.getenv("PEXELS_API_KEY", "")
 PIXABAY_API_KEY = os.getenv("PIXABAY_API_KEY", "")
 
 # Pengaturan anti rate limit
-MIN_INTERVAL = 2.5      # jeda minimal antar request (detik)
+MIN_INTERVAL = float(os.getenv("MIN_INTERVAL", "2.5"))  # jeda antar request (detik)
 MAX_RETRIES = 5         # percobaan ulang per request
 COMMONS_MAX_FAILS = 3   # setelah gagal sebanyak ini, lewati Commons
+
+# --------------------------------------------------
+# Pengaturan AI (semua bisa diubah lewat environment)
+# --------------------------------------------------
+# Visual AI : auto | gemini | pollinations | none
+AI_IMAGE_PROVIDER = os.getenv("AI_IMAGE_PROVIDER", "auto").lower()
+
+# Suara AI  : auto | gemini | edge
+AUDIO_PROVIDER = os.getenv("AUDIO_PROVIDER", "auto").lower()
+
+# Gemini (berbayar untuk gambar; opsional untuk suara)
+GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "")
+GEMINI_BASE = os.getenv(
+    "GEMINI_BASE",
+    "https://generativelanguage.googleapis.com/v1beta"
+)
+GEMINI_IMAGE_MODEL = os.getenv(
+    "GEMINI_IMAGE_MODEL", "gemini-2.5-flash-image"
+)
+GEMINI_TTS_MODEL = os.getenv(
+    "GEMINI_TTS_MODEL", "gemini-3.1-flash-tts-preview"
+)
+GEMINI_VOICE = os.getenv("GEMINI_VOICE", "Charon")
+
+# Pollinations (gratis, tanpa API key; anonim dibatasi
+# sekitar 1 request per 15 detik)
+POLLINATIONS_BASE = os.getenv(
+    "POLLINATIONS_BASE",
+    "https://image.pollinations.ai/prompt"
+)
+POLLINATIONS_INTERVAL = float(
+    os.getenv("POLLINATIONS_INTERVAL", "16")
+)
+
+AI_MAX_FAILS = 2   # lewati provider AI setelah gagal sebanyak ini
+
+IMAGE_STYLE = (
+    "photorealistic, cinematic lighting, vertical 9:16 "
+    "composition, high detail, no text, no watermark, no logo"
+)
 
 # Efek gerak (zoom/pan)
 ZOOM_MAX = 1.25
@@ -163,28 +204,30 @@ print("JUMLAH KATA KUNCI:", len(queries))
 # 4. FUNGSI HTTP (RETRY + BACKOFF + RATE LIMIT)
 # ==================================================
 
-_last_request = 0.0
+_last_request = {}
 
 
-def throttle():
+def throttle(host="default", interval=None):
 
-    global _last_request
+    if interval is None:
+        interval = MIN_INTERVAL
 
-    wait = MIN_INTERVAL - (
-        time.time() - _last_request
+    wait = interval - (
+        time.time() - _last_request.get(host, 0.0)
     )
 
     if wait > 0:
         time.sleep(wait)
 
-    _last_request = time.time()
+    _last_request[host] = time.time()
 
 
-def http_fetch(url, headers=None, timeout=60):
+def http_fetch(url, headers=None, timeout=60,
+               data=None, interval=None, retries=None):
     """
-    Ambil isi URL sebagai bytes.
-    Mengulang otomatis saat 429/5xx dan menghormati
-    header Retry-After. Return None jika semua gagal.
+    Ambil isi URL sebagai bytes (GET, atau POST bila
+    `data` diisi). Mengulang otomatis saat 429/5xx dan
+    menghormati header Retry-After. Return None jika gagal.
     """
 
     request_headers = {
@@ -194,14 +237,19 @@ def http_fetch(url, headers=None, timeout=60):
     if headers:
         request_headers.update(headers)
 
-    for attempt in range(MAX_RETRIES):
+    host = urllib.parse.urlparse(url).netloc
 
-        throttle()
+    attempts = retries if retries else MAX_RETRIES
+
+    for attempt in range(attempts):
+
+        throttle(host, interval)
 
         try:
 
             request = urllib.request.Request(
                 url,
+                data=data,
                 headers=request_headers
             )
 
@@ -239,14 +287,21 @@ def http_fetch(url, headers=None, timeout=60):
                     "- tunggu", round(delay),
                     "detik (percobaan",
                     attempt + 1, "/",
-                    MAX_RETRIES, ")"
+                    attempts, ")"
                 )
 
                 time.sleep(delay)
 
                 continue
 
-            print("HTTP error:", e.code)
+            try:
+                body = e.read().decode(
+                    "utf-8", "ignore"
+                )[:300]
+            except Exception:
+                body = ""
+
+            print("HTTP error:", e.code, body)
 
             return None
 
@@ -741,6 +796,210 @@ def pixabay_candidates(query):
 
 
 # ==================================================
+# 8B. VISUAL BUATAN AI
+# ==================================================
+
+ai_fails = {"gemini": 0, "pollinations": 0}
+
+
+def gemini_call(model, payload, timeout=180):
+
+    raw = http_fetch(
+        f"{GEMINI_BASE}/models/{model}:generateContent",
+        headers={
+            "Content-Type": "application/json",
+            "x-goog-api-key": GEMINI_API_KEY
+        },
+        timeout=timeout,
+        data=json.dumps(payload).encode("utf-8"),
+        retries=2
+    )
+
+    if raw is None:
+        return None
+
+    try:
+        return json.loads(raw.decode("utf-8"))
+    except Exception:
+        return None
+
+
+def gemini_inline_data(result):
+    """Ambil data biner (gambar/audio) dari respons Gemini."""
+
+    for cand in (result or {}).get("candidates", []):
+
+        parts = cand.get("content", {}).get("parts", [])
+
+        for part in parts:
+
+            inline = (
+                part.get("inlineData")
+                or part.get("inline_data")
+            )
+
+            if inline and inline.get("data"):
+
+                mime = (
+                    inline.get("mimeType")
+                    or inline.get("mime_type")
+                    or ""
+                )
+
+                return base64.b64decode(inline["data"]), mime
+
+    return None, ""
+
+
+def ai_image_gemini(prompt, seed):
+
+    if not GEMINI_API_KEY:
+        return None
+
+    payload = {
+        "contents": [{
+            "parts": [{
+                "text": "Create a vertical 9:16 image: " + prompt
+            }]
+        }]
+    }
+
+    result = gemini_call(GEMINI_IMAGE_MODEL, payload)
+
+    data, _ = gemini_inline_data(result)
+
+    return data
+
+
+def ai_image_pollinations(prompt, seed):
+
+    url = (
+        POLLINATIONS_BASE
+        + "/"
+        + urllib.parse.quote(prompt[:450])
+        + "?"
+        + urllib.parse.urlencode({
+            "width": WIDTH,
+            "height": HEIGHT,
+            "model": "flux",
+            "nologo": "true",
+            "seed": seed
+        })
+    )
+
+    return http_fetch(
+        url,
+        timeout=150,
+        interval=POLLINATIONS_INTERVAL,
+        retries=3
+    )
+
+
+AI_LABELS = {
+    "gemini": "Google Gemini (" + GEMINI_IMAGE_MODEL + ")",
+    "pollinations": "Pollinations.ai (FLUX)"
+}
+
+
+def ai_image_providers():
+
+    if AI_IMAGE_PROVIDER == "none":
+        return []
+
+    if AI_IMAGE_PROVIDER == "gemini":
+        return [("gemini", ai_image_gemini)]
+
+    if AI_IMAGE_PROVIDER == "pollinations":
+        return [("pollinations", ai_image_pollinations)]
+
+    providers = []
+
+    if GEMINI_API_KEY:
+        providers.append(("gemini", ai_image_gemini))
+
+    providers.append(("pollinations", ai_image_pollinations))
+
+    return providers
+
+
+def generate_ai_image(query, destination):
+    """
+    Buat 1 gambar dari teks. Return dict kredit,
+    atau None jika semua provider AI gagal.
+    """
+
+    prompt = f"{query}, {IMAGE_STYLE}"
+
+    cached = IMAGE_CACHE / (
+        make_key("ai|" + prompt) + ".img"
+    )
+
+    if cached.exists():
+
+        try:
+            verify_image(cached)
+            shutil.copyfile(cached, destination)
+            print("Gambar AI dari cache.")
+            return {
+                "file": "Gambar AI: " + query,
+                "author": "AI (cache)",
+                "license": "AI-generated",
+                "source": "-"
+            }
+        except Exception:
+            cached.unlink(missing_ok=True)
+
+    seed = random.randint(1, 999999)
+
+    for name, function in ai_image_providers():
+
+        if ai_fails[name] >= AI_MAX_FAILS:
+            continue
+
+        print("Membuat gambar AI dengan", name, "...")
+
+        data = function(prompt, seed)
+
+        if not data or len(data) < 5000:
+
+            ai_fails[name] += 1
+
+            print("Gambar AI gagal:", name)
+
+            continue
+
+        try:
+
+            cached.write_bytes(data)
+
+            verify_image(cached)
+
+            shutil.copyfile(cached, destination)
+
+        except Exception as e:
+
+            ai_fails[name] += 1
+
+            print("Gambar AI tidak valid:", str(e))
+
+            cached.unlink(missing_ok=True)
+            destination.unlink(missing_ok=True)
+
+            continue
+
+        ai_fails[name] = 0
+
+        return {
+            "file": "Gambar AI: " + query,
+            "author": AI_LABELS[name],
+            "license": "AI-generated",
+            "source": "-"
+        }
+
+    return None
+
+
+# ==================================================
 # 9. PLACEHOLDER (JIKA SEMUA SUMBER GAGAL)
 # ==================================================
 
@@ -805,6 +1064,35 @@ def collect_visuals():
 
         found_for_query = False
 
+        # Langkah 1: coba buat gambar dengan AI.
+        if AI_IMAGE_PROVIDER != "none":
+
+            number = len(images) + 1
+
+            destination = (
+                VISUAL_DIR / f"scene_{number}.jpg"
+            )
+
+            item = generate_ai_image(
+                original_query,
+                destination
+            )
+
+            if item:
+
+                images.append(destination)
+
+                credits.append(item)
+
+                print("BERHASIL (AI):", destination)
+
+                continue
+
+            print(
+                "AI gagal, memakai foto dari internet."
+            )
+
+        # Langkah 2: foto dari Commons/Pexels/Pixabay.
         for source in sources:
 
             for query in make_variants(
@@ -978,7 +1266,7 @@ if len(images) == 0:
 # 12. MEMBUAT SUARA NARASI
 # ==================================================
 
-async def create_voice():
+async def create_voice_edge():
 
     voice = edge_tts.Communicate(
         narration,
@@ -992,16 +1280,121 @@ async def create_voice():
     )
 
 
+def create_voice_gemini():
+    """Suara AI dari Gemini TTS. Return True jika berhasil."""
+
+    if not GEMINI_API_KEY:
+        return False
+
+    payload = {
+        "contents": [{
+            "parts": [{
+                "text": (
+                    "Say in a clear, engaging documentary "
+                    "narrator voice: " + narration
+                )
+            }]
+        }],
+        "generationConfig": {
+            "responseModalities": ["AUDIO"],
+            "speechConfig": {
+                "voiceConfig": {
+                    "prebuiltVoiceConfig": {
+                        "voiceName": GEMINI_VOICE
+                    }
+                }
+            }
+        }
+    }
+
+    result = gemini_call(GEMINI_TTS_MODEL, payload, timeout=240)
+
+    pcm, mime = gemini_inline_data(result)
+
+    if not pcm or len(pcm) < 10000:
+        print("Gemini TTS gagal.")
+        return False
+
+    rate = 24000
+
+    match = re.search(r"rate=(\d+)", mime or "")
+
+    if match:
+        rate = int(match.group(1))
+
+    pcm_path = OUTPUT / "narration.pcm"
+
+    pcm_path.write_bytes(pcm)
+
+    try:
+
+        subprocess.run(
+            [
+                "ffmpeg", "-y",
+                "-f", "s16le",
+                "-ar", str(rate),
+                "-ac", "1",
+                "-i", str(pcm_path),
+                "-b:a", "160k",
+                str(audio_path)
+            ],
+            capture_output=True,
+            check=True
+        )
+
+        probe = subprocess.run(
+            [
+                "ffprobe", "-v", "error",
+                "-show_entries", "format=duration",
+                "-of",
+                "default=noprint_wrappers=1:nokey=1",
+                str(audio_path)
+            ],
+            capture_output=True,
+            text=True,
+            check=True
+        )
+
+        return float(probe.stdout.strip()) > 2
+
+    except Exception as e:
+
+        print("Konversi audio Gemini gagal:", str(e))
+
+        return False
+
+    finally:
+
+        pcm_path.unlink(missing_ok=True)
+
+
 print("\nMEMBUAT SUARA NARASI...")
 
-asyncio.run(create_voice())
-
 audio_path = OUTPUT / "narration.mp3"
+
+voice_used = ""
+
+if AUDIO_PROVIDER in ("auto", "gemini") and GEMINI_API_KEY:
+
+    if create_voice_gemini():
+        voice_used = "Gemini TTS (" + GEMINI_VOICE + ")"
+
+    else:
+        audio_path.unlink(missing_ok=True)
+        print("Beralih ke edge-tts.")
+
+if not voice_used:
+
+    asyncio.run(create_voice_edge())
+
+    voice_used = "edge-tts (" + VOICE + ")"
 
 if not audio_path.exists():
     raise RuntimeError(
         "Audio narasi gagal dibuat."
     )
+
+print("Suara narasi:", voice_used)
 
 
 # ==================================================
@@ -1553,7 +1946,7 @@ print(
 
 print("Subtitle: AKTIF")
 
-print("Narasi:", VOICE)
+print("Narasi:", voice_used)
 
 print("Efek zoom: AKTIF")
 
