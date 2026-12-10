@@ -1,6 +1,7 @@
 
 import os
 import sys
+import json
 
 from google.oauth2.credentials import Credentials
 from google.auth.transport.requests import Request
@@ -9,7 +10,7 @@ from googleapiclient.http import MediaFileUpload
 
 
 # ==========================================
-# KONFIGURASI YOUTUBE
+# KONFIGURASI
 # ==========================================
 
 SCOPES = [
@@ -17,55 +18,21 @@ SCOPES = [
 ]
 
 VIDEO_PATH = "output/video.mp4"
+SCRIPT_PATH = "output/script.json"
 
 
 # ==========================================
-# PROSES UPLOAD VIDEO
+# MEMBACA GITHUB SECRETS
 # ==========================================
 
-def main():
+def get_credentials():
 
-    print("================================")
-    print("AI YOUTUBE AUTOMATION")
-    print("Memulai proses upload video...")
-    print("================================")
-
-    # Ambil GitHub Secrets
     client_id = os.environ.get("YOUTUBE_CLIENT_ID")
     client_secret = os.environ.get("YOUTUBE_CLIENT_SECRET")
     refresh_token = os.environ.get("YOUTUBE_REFRESH_TOKEN")
 
-    # Periksa kelengkapan Secrets
-    if not client_id:
-        sys.exit("ERROR: YOUTUBE_CLIENT_ID belum tersedia.")
-
-    if not client_secret:
-        sys.exit("ERROR: YOUTUBE_CLIENT_SECRET belum tersedia.")
-
-    if not refresh_token:
-        sys.exit("ERROR: YOUTUBE_REFRESH_TOKEN belum tersedia.")
-
-    print("GitHub Secrets berhasil dibaca.")
-
-    # Periksa file video
-    if not os.path.exists(VIDEO_PATH):
-        sys.exit(
-            "ERROR: File video tidak ditemukan: " + VIDEO_PATH
-        )
-
-    file_size = os.path.getsize(VIDEO_PATH)
-
-    if file_size == 0:
-        sys.exit("ERROR: File video kosong.")
-
-    print("Video ditemukan:", VIDEO_PATH)
-    print("Ukuran video:", round(file_size / (1024 * 1024), 2), "MB")
-
-    # ======================================
-    # AUTENTIKASI GOOGLE OAUTH
-    # ======================================
-
-    print("Menghubungkan ke Google OAuth...")
+    if not all([client_id, client_secret, refresh_token]):
+        sys.exit("ERROR: GitHub Secrets YouTube belum lengkap.")
 
     credentials = Credentials(
         token=None,
@@ -76,65 +43,119 @@ def main():
         scopes=SCOPES
     )
 
+    credentials.refresh(Request())
+
+    return credentials
+
+
+# ==========================================
+# MEMBACA NASKAH GEMINI
+# ==========================================
+
+def read_script():
+
+    if not os.path.exists(SCRIPT_PATH):
+        sys.exit("ERROR: output/script.json tidak ditemukan.")
+
+    with open(
+        SCRIPT_PATH,
+        "r",
+        encoding="utf-8"
+    ) as file:
+
+        data = json.load(file)
+
+    title = data.get("title", "").strip()
+    description = data.get("description", "").strip()
+    hashtags = data.get("hashtags", [])
+
+    if not title:
+        sys.exit("ERROR: Judul dari Gemini kosong.")
+
+    if not description:
+        sys.exit("ERROR: Deskripsi dari Gemini kosong.")
+
+    if not isinstance(hashtags, list):
+        sys.exit("ERROR: Format hashtags tidak valid.")
+
+    # Gabungkan hashtag ke deskripsi
+    hashtag_text = " ".join(
+        str(tag).strip()
+        for tag in hashtags
+        if str(tag).strip()
+    )
+
+    if hashtag_text:
+        description += "\n\n" + hashtag_text
+
+    return title[:100], description[:5000]
+
+
+# ==========================================
+# PROSES UPLOAD YOUTUBE
+# ==========================================
+
+def main():
+
+    print("================================")
+    print("AI YOUTUBE AUTOMATION")
+    print("================================")
+
+    # Periksa file video
+    if not os.path.exists(VIDEO_PATH):
+        sys.exit("ERROR: output/video.mp4 tidak ditemukan.")
+
+    if os.path.getsize(VIDEO_PATH) == 0:
+        sys.exit("ERROR: File video kosong.")
+
+    print("Video ditemukan:", VIDEO_PATH)
+
+    # Ambil metadata Gemini
+    title, description = read_script()
+
+    print("\nMetadata Gemini berhasil dibaca.")
+    print("Judul:", title)
+    print("Deskripsi:", description[:200])
+
+    # Autentikasi Google
+    print("\nMenghubungkan ke Google OAuth...")
+
     try:
-        credentials.refresh(Request())
-        print("Autentikasi Google berhasil.")
-
+        credentials = get_credentials()
     except Exception as error:
-        sys.exit(
-            "ERROR autentikasi Google: " + str(error)
-        )
+        sys.exit("ERROR autentikasi Google: " + str(error))
 
-    # ======================================
-    # HUBUNGKAN YOUTUBE API
-    # ======================================
+    print("Autentikasi berhasil.")
 
-    print("Menghubungkan ke YouTube API...")
-
+    # Hubungkan YouTube
     youtube = build(
         "youtube",
         "v3",
         credentials=credentials
     )
 
-    # ======================================
-    # INFORMASI VIDEO
-    # ======================================
-
-    title = os.environ.get(
-        "VIDEO_TITLE",
-        "Video Otomatis AI"
-    )
-
-    description = os.environ.get(
-        "VIDEO_DESCRIPTION",
-        "Video ini dibuat secara otomatis menggunakan AI.\n\n"
-        "Terima kasih telah menonton."
-    )
-
+    # Metadata video
     body = {
         "snippet": {
-            "title": title[:100],
+            "title": title,
             "description": description,
             "categoryId": "27",
             "tags": [
-                "edukasi",
-                "AI",
-                "video otomatis"
+                "fakta menarik",
+                "pengetahuan umum",
+                "sains",
+                "teknologi",
+                "edukasi"
             ]
         },
-
         "status": {
             "privacyStatus": "private",
             "selfDeclaredMadeForKids": False
         }
     }
 
-    # ======================================
-    # PROSES UPLOAD
-    # ======================================
-
-    print("Memulai upload ke YouTube...")
+    # Upload video
+    print("\nMemulai upload YouTube...")
 
     media = MediaFileUpload(
         VIDEO_PATH,
@@ -157,32 +178,25 @@ def main():
             status, response = request.next_chunk()
 
             if status:
-                progress = status.progress() * 100
-
                 print(
-                    "Progres upload: {:.1f}%".format(progress)
+                    "Progres upload: {:.1f}%".format(
+                        status.progress() * 100
+                    )
                 )
 
     except Exception as error:
-        sys.exit(
-            "ERROR saat upload YouTube: " + str(error)
-        )
-
-    # ======================================
-    # HASIL UPLOAD
-    # ======================================
+        sys.exit("ERROR upload YouTube: " + str(error))
 
     video_id = response.get("id")
 
     if not video_id:
-        sys.exit("ERROR: YouTube tidak memberikan Video ID.")
+        sys.exit("ERROR: Video ID tidak ditemukan.")
 
     video_url = (
         "https://www.youtube.com/watch?v=" + video_id
     )
 
-    print("")
-    print("================================")
+    print("\n================================")
     print("UPLOAD BERHASIL!")
     print("================================")
     print("Judul:", title)
@@ -191,10 +205,6 @@ def main():
     print("Status: PRIVATE")
     print("================================")
 
-
-# ==========================================
-# JALANKAN PROGRAM
-# ==========================================
 
 if __name__ == "__main__":
     main()
