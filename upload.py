@@ -1,6 +1,5 @@
 
 import os
-import glob
 import sys
 
 from google.oauth2.credentials import Credentials
@@ -8,29 +7,66 @@ from google.auth.transport.requests import Request
 from googleapiclient.discovery import build
 from googleapiclient.http import MediaFileUpload
 
-SCOPES = ["https://www.googleapis.com/auth/youtube.upload"]
+
+# ==========================================
+# KONFIGURASI YOUTUBE
+# ==========================================
+
+SCOPES = [
+    "https://www.googleapis.com/auth/youtube.upload"
+]
+
+VIDEO_PATH = "output/video.mp4"
+
+
+# ==========================================
+# PROSES UPLOAD VIDEO
+# ==========================================
 
 def main():
+
+    print("================================")
+    print("AI YOUTUBE AUTOMATION")
+    print("Memulai proses upload video...")
+    print("================================")
+
+    # Ambil GitHub Secrets
     client_id = os.environ.get("YOUTUBE_CLIENT_ID")
     client_secret = os.environ.get("YOUTUBE_CLIENT_SECRET")
     refresh_token = os.environ.get("YOUTUBE_REFRESH_TOKEN")
 
-    if not all([client_id, client_secret, refresh_token]):
-        sys.exit("ERROR: YouTube OAuth secrets belum lengkap.")
+    # Periksa kelengkapan Secrets
+    if not client_id:
+        sys.exit("ERROR: YOUTUBE_CLIENT_ID belum tersedia.")
 
-    # Cari file video hasil render
-    videos = glob.glob("output/*.mp4")
+    if not client_secret:
+        sys.exit("ERROR: YOUTUBE_CLIENT_SECRET belum tersedia.")
 
-    if len(videos) == 0:
-        sys.exit("ERROR: Tidak ditemukan video MP4 di folder output.")
+    if not refresh_token:
+        sys.exit("ERROR: YOUTUBE_REFRESH_TOKEN belum tersedia.")
 
-    if len(videos) > 1:
-        sys.exit("ERROR: Ada lebih dari satu MP4. Perlu tentukan video yang akan diunggah.")
+    print("GitHub Secrets berhasil dibaca.")
 
-    video_path = videos[0]
-    print("Video ditemukan:", video_path)
+    # Periksa file video
+    if not os.path.exists(VIDEO_PATH):
+        sys.exit(
+            "ERROR: File video tidak ditemukan: " + VIDEO_PATH
+        )
 
-    # Autentikasi menggunakan Refresh Token
+    file_size = os.path.getsize(VIDEO_PATH)
+
+    if file_size == 0:
+        sys.exit("ERROR: File video kosong.")
+
+    print("Video ditemukan:", VIDEO_PATH)
+    print("Ukuran video:", round(file_size / (1024 * 1024), 2), "MB")
+
+    # ======================================
+    # AUTENTIKASI GOOGLE OAUTH
+    # ======================================
+
+    print("Menghubungkan ke Google OAuth...")
+
     credentials = Credentials(
         token=None,
         refresh_token=refresh_token,
@@ -40,7 +76,20 @@ def main():
         scopes=SCOPES
     )
 
-    credentials.refresh(Request())
+    try:
+        credentials.refresh(Request())
+        print("Autentikasi Google berhasil.")
+
+    except Exception as error:
+        sys.exit(
+            "ERROR autentikasi Google: " + str(error)
+        )
+
+    # ======================================
+    # HUBUNGKAN YOUTUBE API
+    # ======================================
+
+    print("Menghubungkan ke YouTube API...")
 
     youtube = build(
         "youtube",
@@ -48,32 +97,47 @@ def main():
         credentials=credentials
     )
 
-    # Metadata uji coba
+    # ======================================
+    # INFORMASI VIDEO
+    # ======================================
+
     title = os.environ.get(
         "VIDEO_TITLE",
-        "Video Otomatis - Uji Coba"
+        "Video Otomatis AI"
     )
 
     description = os.environ.get(
         "VIDEO_DESCRIPTION",
-        "Video dibuat otomatis menggunakan AI."
+        "Video ini dibuat secara otomatis menggunakan AI.\n\n"
+        "Terima kasih telah menonton."
     )
 
     body = {
         "snippet": {
-            "title": title,
+            "title": title[:100],
             "description": description,
             "categoryId": "27",
-            "tags": ["edukasi", "AI", "otomatis"]
+            "tags": [
+                "edukasi",
+                "AI",
+                "video otomatis"
+            ]
         },
+
         "status": {
             "privacyStatus": "private",
             "selfDeclaredMadeForKids": False
         }
     }
 
+    # ======================================
+    # PROSES UPLOAD
+    # ======================================
+
+    print("Memulai upload ke YouTube...")
+
     media = MediaFileUpload(
-        video_path,
+        VIDEO_PATH,
         mimetype="video/mp4",
         chunksize=5 * 1024 * 1024,
         resumable=True
@@ -87,20 +151,50 @@ def main():
 
     response = None
 
-    while response is None:
-        status, response = request.next_chunk()
+    try:
+        while response is None:
 
-        if status:
-            print("Progres upload: {:.1f}%".format(
-                status.progress() * 100
-            ))
+            status, response = request.next_chunk()
 
-    video_id = response["id"]
+            if status:
+                progress = status.progress() * 100
 
+                print(
+                    "Progres upload: {:.1f}%".format(progress)
+                )
+
+    except Exception as error:
+        sys.exit(
+            "ERROR saat upload YouTube: " + str(error)
+        )
+
+    # ======================================
+    # HASIL UPLOAD
+    # ======================================
+
+    video_id = response.get("id")
+
+    if not video_id:
+        sys.exit("ERROR: YouTube tidak memberikan Video ID.")
+
+    video_url = (
+        "https://www.youtube.com/watch?v=" + video_id
+    )
+
+    print("")
+    print("================================")
     print("UPLOAD BERHASIL!")
+    print("================================")
+    print("Judul:", title)
     print("Video ID:", video_id)
-    print("Tautan:", "https://www.youtube.com/watch?v=" + video_id)
+    print("Link:", video_url)
     print("Status: PRIVATE")
+    print("================================")
+
+
+# ==========================================
+# JALANKAN PROGRAM
+# ==========================================
 
 if __name__ == "__main__":
     main()
