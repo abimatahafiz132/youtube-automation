@@ -1,180 +1,129 @@
-
 import os
+import re
 import json
 import time
 import urllib.request
 import urllib.error
 
 BASE_URL = "https://generativelanguage.googleapis.com/v1beta"
-API_KEY = os.environ.get("GEMINI_API_KEY")
+API_KEY = os.environ.get("GEMINI_API_KEY", "").strip()
 
 if not API_KEY:
     raise RuntimeError(
         "GEMINI_API_KEY belum disetel di GitHub Secrets"
     )
 
+SCENE_COUNT = int(os.environ.get("SCENE_COUNT", "6"))
+
+
 # ==========================================
 # CARI MODEL YANG TERSEDIA
 # ==========================================
 
 def get_models():
-
     url = BASE_URL + "/models?pageSize=1000"
-
     request = urllib.request.Request(
         url,
         headers={"x-goog-api-key": API_KEY}
     )
 
-    with urllib.request.urlopen(
-        request, timeout=60
-    ) as response:
-        result = json.loads(response.read())
+    with urllib.request.urlopen(request, timeout=60) as response:
+        result = json.loads(response.read().decode("utf-8"))
 
     models = []
-
     for item in result.get("models", []):
+        methods = item.get("supportedGenerationMethods", [])
+        name = item.get("name", "").replace("models/", "", 1)
 
-        methods = item.get(
-            "supportedGenerationMethods", []
-        )
-
-        name = item.get("name", "").replace(
-            "models/", "", 1
-        )
-
-        if (
-            "generateContent" in methods
-            and "flash" in name.lower()
-        ):
+        if "generateContent" in methods and "flash" in name.lower():
             models.append(name)
 
     return models
 
 
 models = get_models()
-
 if not models:
     raise RuntimeError(
         "Tidak ada model Flash yang mendukung generateContent."
     )
 
-# Prioritaskan model Flash yang tersedia.
+
 def model_priority(name):
-
-    name = name.lower()
-
-    if "latest" in name:
-        return 0
-
-    if "3" in name:
-        return 1
-
-    if "2.5" in name:
-        return 2
-
-    if "2.0" in name:
-        return 3
-
-    return 4
+    n = name.lower()
+    if "flash-lite" in n:
+        return 50
+    if "3.1" in n:
+        return 10
+    if "3" in n:
+        return 20
+    if "2.5" in n:
+        return 30
+    if "2.0" in n:
+        return 40
+    if "latest" in n:
+        return 60
+    return 70
 
 
 models.sort(key=model_priority)
-
 print("Model tersedia:", models)
 
+
 # ==========================================
-# PROMPT PEMBUAT NASKAH DAN VISUAL
+# PROMPT PEMBUAT NASKAH DAN ADEGAN VISUAL
 # ==========================================
 
-prompt = """
+prompt = f"""
 Buat satu naskah YouTube Shorts berbahasa Indonesia.
 
 Tema:
-Fakta menarik sains, teknologi, sejarah,
-alam semesta, alam, dan pengetahuan umum.
+Fakta menarik sains, teknologi, sejarah, alam semesta, alam, dan pengetahuan umum.
 
 SYARAT NASKAH:
+1. Durasi target sekitar 40-50 detik (total sekitar 105-130 kata).
+2. Kalimat pembuka harus langsung memancing rasa ingin tahu (hook kuat).
+3. Informasi harus faktual dan akurat; jangan membuat klaim sejarah, sains, atau medis tanpa dasar.
+4. Gunakan bahasa Indonesia yang jelas, mengalir, dan enak didengar saat dibacakan suara (hindari kalimat terlalu panjang dan berbelit).
+5. Akhiri adegan terakhir dengan satu pertanyaan singkat yang relevan dan memancing komentar penonton.
+6. Bagi naskah menjadi tepat {SCENE_COUNT} adegan berurutan yang saling menyambung.
 
-1. Durasi sekitar 40-50 detik.
-2. Pembukaan harus sangat menarik.
-3. Informasi harus faktual.
-4. Gunakan bahasa Indonesia sederhana.
-5. Buat narasi yang enak didengar.
-6. Akhiri dengan pertanyaan untuk penonton.
-7. Jangan membuat klaim sejarah tanpa dasar.
+SYARAT VISUAL PER ADEGAN:
+- Setiap adegan memiliki `visual_query` dalam BAHASA INGGRIS.
+- Kata kunci harus singkat (2-6 kata), spesifik menggambarkan isi adegan, dan cocok untuk pencarian foto/ilustrasi/gambar AI.
+- Jangan gunakan kata seperti: viral, trending, aesthetic, best, amazing, beautiful.
 
-SYARAT VISUAL:
-
-Buat 6 kata kunci pencarian gambar dalam BAHASA INGGRIS.
-
-Kata kunci harus:
-- Spesifik sesuai isi setiap bagian narasi.
-- Menggambarkan objek atau kejadian yang benar.
-- Cocok untuk pencarian foto dan ilustrasi.
-- Tidak berupa kalimat panjang.
-- Tidak mengandung kata-kata seperti viral,
-  trending, atau beautiful.
-
-Contoh untuk tema Cleopatra:
-
-[
-  "Cleopatra ancient Egyptian portrait",
-  "Great Pyramid of Giza aerial photograph",
-  "Ancient Egypt historical illustration",
-  "Cleopatra ancient Egyptian statue",
-  "Ancient Egyptian civilization artifacts",
-  "Ancient Egypt temple architecture"
-]
-
-OUTPUT HARUS JSON VALID:
-
-{
-  "title": "Judul video",
-  "narration": "Naskah narasi lengkap",
-  "description": "Deskripsi YouTube",
-  "hashtags": [
-    "#sejarah",
-    "#fakta",
-    "#shorts"
-  ],
-  "visual_queries": [
-    "English image search keyword 1",
-    "English image search keyword 2",
-    "English image search keyword 3",
-    "English image search keyword 4",
-    "English image search keyword 5",
-    "English image search keyword 6"
+OUTPUT HARUS JSON VALID DENGAN STRUKTUR INI:
+{{
+  "title": "Judul singkat dan menarik",
+  "description": "Deskripsi singkat untuk YouTube Shorts",
+  "hashtags": ["#fakta", "#edukasi", "#shorts"],
+  "scenes": [
+    {{
+      "narration": "Narasi singkat untuk adegan 1",
+      "visual_query": "specific english keyword scene 1"
+    }}
   ]
-}
+}}
 
-Jangan tambahkan Markdown atau penjelasan di luar JSON.
-"""
+Jangan tambahkan teks atau markdown di luar JSON.
+""".strip()
+
 
 # ==========================================
 # GENERATE CONTENT
 # ==========================================
 
 def generate(model):
-
-    url = (
-        BASE_URL
-        + "/models/"
-        + model
-        + ":generateContent"
-    )
-
+    url = f"{BASE_URL}/models/{model}:generateContent"
     payload = {
         "contents": [
             {
-                "parts": [
-                    {"text": prompt}
-                ]
+                "parts": [{"text": prompt}]
             }
         ],
         "generationConfig": {
             "responseMimeType": "application/json",
-            "temperature": 0.8
+            "temperature": 0.75
         }
     }
 
@@ -188,12 +137,92 @@ def generate(model):
         method="POST"
     )
 
-    with urllib.request.urlopen(
-        request, timeout=120
-    ) as response:
-        result = json.loads(response.read())
+    with urllib.request.urlopen(request, timeout=120) as response:
+        result = json.loads(response.read().decode("utf-8"))
 
-    return result["candidates"][0]["content"]["parts"][0]["text"]
+    candidates = result.get("candidates", [])
+    if not candidates:
+        raise ValueError("Respons Gemini tidak memiliki candidates.")
+
+    parts = candidates[0].get("content", {}).get("parts", [])
+    if not parts or "text" not in parts[0]:
+        raise ValueError("Respons Gemini tidak memiliki teks.")
+
+    return parts[0]["text"]
+
+
+def strip_code_fences(raw_text):
+    text = raw_text.strip()
+    text = re.sub(r"^```(?:json)?\s*", "", text, flags=re.IGNORECASE)
+    text = re.sub(r"\s*```$", "", text)
+    return text.strip()
+
+
+def validate_and_normalize(candidate):
+    required = ["title", "description", "hashtags", "scenes"]
+    for key in required:
+        if key not in candidate:
+            raise ValueError(f"JSON tidak memiliki field: {key}")
+
+    title = str(candidate["title"]).strip()
+    description = str(candidate["description"]).strip()
+    hashtags = candidate["hashtags"]
+    scenes = candidate["scenes"]
+
+    if not title:
+        raise ValueError("Judul kosong.")
+    if not isinstance(hashtags, list) or not hashtags:
+        raise ValueError("Field 'hashtags' harus berupa list tidak kosong.")
+    if not isinstance(scenes, list) or len(scenes) != SCENE_COUNT:
+        raise ValueError(
+            f"Field 'scenes' harus berisi tepat {SCENE_COUNT} adegan."
+        )
+
+    cleaned_scenes = []
+    narration_parts = []
+    visual_queries = []
+
+    for idx, sc in enumerate(scenes, start=1):
+        if not isinstance(sc, dict):
+            raise ValueError(f"Adegan ke-{idx} bukan object.")
+
+        nar = re.sub(r"\s+", " ", str(sc.get("narration", "")).strip())
+        vq = re.sub(r"\s+", " ", str(sc.get("visual_query", "")).strip())
+
+        if not nar:
+            raise ValueError(f"Narasi adegan ke-{idx} kosong.")
+        if not vq:
+            raise ValueError(f"Visual query adegan ke-{idx} kosong.")
+
+        cleaned_scenes.append({
+            "scene": idx,
+            "narration": nar,
+            "visual_query": vq
+        })
+        narration_parts.append(nar)
+        visual_queries.append(vq)
+
+    full_narration = " ".join(narration_parts).strip()
+    word_count = len(full_narration.split())
+    if word_count < 40:
+        raise ValueError(f"Narasi terlalu pendek ({word_count} kata).")
+
+    cleaned_tags = []
+    for tag in hashtags:
+        t = str(tag).strip()
+        if t:
+            if not t.startswith("#"):
+                t = "#" + t.lstrip("#")
+            cleaned_tags.append(t)
+
+    return {
+        "title": title,
+        "narration": full_narration,
+        "description": description,
+        "hashtags": cleaned_tags,
+        "visual_queries": visual_queries,
+        "scenes": cleaned_scenes
+    }
 
 
 # ==========================================
@@ -205,63 +234,36 @@ selected_model = None
 last_error = None
 
 for model in models:
-
     print("\nMencoba model:", model)
 
     for attempt in range(2):
-
         try:
-
             raw = generate(model)
-            candidate = json.loads(raw)
-
-            required = [
-                "title",
-                "narration",
-                "description",
-                "hashtags",
-                "visual_queries"
-            ]
-
-            for key in required:
-                if key not in candidate:
-                    raise ValueError(
-                        "JSON tidak memiliki field: " + key
-                    )
-
-            if len(candidate["visual_queries"]) < 3:
-                raise ValueError(
-                    "Kata kunci visual kurang dari 3."
-                )
-
-            if not candidate["narration"].strip():
-                raise ValueError("Narasi kosong.")
-
-            data = candidate
+            parsed = json.loads(strip_code_fences(raw))
+            data = validate_and_normalize(parsed)
             selected_model = model
             break
 
         except urllib.error.HTTPError as e:
-
-            error_text = e.read().decode(
-                "utf-8", errors="replace"
-            )
-
+            error_text = e.read().decode("utf-8", errors="replace")
             print("HTTP:", e.code)
             print(error_text[:1000])
-
             last_error = error_text
+
+            if e.code == 403:
+                raise RuntimeError(
+                    "Akses ditolak (HTTP 403). Periksa izin/kuota GEMINI_API_KEY."
+                )
 
             if e.code not in (429, 500, 502, 503, 504):
                 break
 
-            time.sleep(3)
+            time.sleep(3 * (attempt + 1))
 
         except Exception as e:
-
             print("Gagal:", str(e))
             last_error = str(e)
-            break
+            time.sleep(1.5)
 
     if data:
         break
@@ -269,34 +271,24 @@ for model in models:
 
 if not data:
     raise RuntimeError(
-        "Semua model gagal membuat naskah. "
-        + str(last_error)
+        "Semua model gagal membuat naskah. " + str(last_error)
     )
+
 
 # ==========================================
 # SIMPAN HASIL
 # ==========================================
 
 os.makedirs("output", exist_ok=True)
+output_file = os.path.join("output", "script.json")
 
-with open(
-    "output/script.json",
-    "w",
-    encoding="utf-8"
-) as f:
-
-    json.dump(
-        data,
-        f,
-        ensure_ascii=False,
-        indent=2
-    )
+with open(output_file, "w", encoding="utf-8") as f:
+    json.dump(data, f, ensure_ascii=False, indent=2)
 
 print("\nNASKAH BERHASIL DIBUAT!")
 print("Model:", selected_model)
 print("Judul:", data["title"])
-
-print("\nKata kunci visual:")
-
-for query in data["visual_queries"]:
-    print("-", query)
+print("Jumlah kata narasi:", len(data["narration"].split()))
+print("\nAdegan:")
+for sc in data["scenes"]:
+    print(f"  [{sc['scene']}] ({sc['visual_query']}) -> {sc['narration']}")
