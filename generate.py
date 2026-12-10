@@ -6,7 +6,7 @@ API_KEY = os.environ["GEMINI_API_KEY"]
 
 MODEL = os.environ.get(
     "GEMINI_MODEL",
-    "gemini-2.5-flash"
+    "gemini-3.8-flash"
 )
 
 PROMPT = """
