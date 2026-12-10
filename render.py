@@ -66,14 +66,14 @@ MIN_INTERVAL = 2.5      # jeda minimal antar request (detik)
 MAX_RETRIES = 5         # percobaan ulang per request
 COMMONS_MAX_FAILS = 3   # setelah gagal sebanyak ini, lewati Commons
 
-# Efek zoom
-ZOOM_MAX = 1.12
+# Efek gerak (zoom/pan)
+ZOOM_MAX = 1.25
 
-# Subtitle
-SUBTITLE_WORDS = 5
-
-# Warna dan tampilan subtitle
-FONT_SIZE = 19
+# Subtitle (satuan piksel pada video 1080x1920)
+SUBTITLE_WORDS = 4
+FONT_SIZE = 64
+SUB_MARGIN_V = 380      # jarak dari bawah (di atas area tombol Shorts)
+SUB_MARGIN_SIDE = 90    # margin kiri dan kanan
 
 
 # ==================================================
@@ -1072,7 +1072,32 @@ def timestamp(seconds):
     )
 
 
+def ass_time(seconds):
+
+    centi = int(round(seconds * 100))
+
+    hours = centi // 360000
+
+    centi %= 360000
+
+    minutes = centi // 6000
+
+    centi %= 6000
+
+    secs = centi // 100
+
+    centi %= 100
+
+    return f"{hours}:{minutes:02}:{secs:02}.{centi:02}"
+
+
 def create_subtitles(text, total_duration):
+    """
+    Tulis subtitles.srt (cadangan) dan subtitles.ass.
+    File ASS dipakai untuk render karena ukuran font
+    dan margin-nya dalam piksel asli (1080x1920),
+    sehingga teks tidak raksasa dan tidak terpotong.
+    """
 
     words = text.split()
 
@@ -1094,7 +1119,8 @@ def create_subtitles(text, total_duration):
 
     current = 0
 
-    blocks = []
+    srt_blocks = []
+    ass_lines = []
 
     for index, chunk in enumerate(
         chunks,
@@ -1111,21 +1137,61 @@ def create_subtitles(text, total_duration):
             current / total_words
         )
 
-        blocks.append(
+        line = " ".join(chunk)
+
+        srt_blocks.append(
             f"{index}\n"
             f"{timestamp(start)} --> "
             f"{timestamp(end)}\n"
-            f"{' '.join(chunk)}\n"
+            f"{line}\n"
         )
 
-    path = OUTPUT / "subtitles.srt"
+        ass_lines.append(
+            "Dialogue: 0,"
+            f"{ass_time(start)},"
+            f"{ass_time(end)},"
+            "Default,,0,0,0,,"
+            + line
+        )
 
-    path.write_text(
-        "\n".join(blocks),
+    (OUTPUT / "subtitles.srt").write_text(
+        "\n".join(srt_blocks),
         encoding="utf-8"
     )
 
-    return path
+    ass_header = (
+        "[Script Info]\n"
+        "ScriptType: v4.00+\n"
+        f"PlayResX: {WIDTH}\n"
+        f"PlayResY: {HEIGHT}\n"
+        "WrapStyle: 0\n"
+        "ScaledBorderAndShadow: yes\n\n"
+        "[V4+ Styles]\n"
+        "Format: Name, Fontname, Fontsize, "
+        "PrimaryColour, SecondaryColour, "
+        "OutlineColour, BackColour, Bold, "
+        "Italic, Underline, StrikeOut, ScaleX, "
+        "ScaleY, Spacing, Angle, BorderStyle, "
+        "Outline, Shadow, Alignment, MarginL, "
+        "MarginR, MarginV, Encoding\n"
+        f"Style: Default,DejaVu Sans,{FONT_SIZE},"
+        "&H00FFFFFF,&H000000FF,&H00000000,"
+        "&H80000000,-1,0,0,0,100,100,0,0,1,"
+        f"4,1,2,{SUB_MARGIN_SIDE},"
+        f"{SUB_MARGIN_SIDE},{SUB_MARGIN_V},1\n\n"
+        "[Events]\n"
+        "Format: Layer, Start, End, Style, Name, "
+        "MarginL, MarginR, MarginV, Effect, Text\n"
+    )
+
+    ass_path = OUTPUT / "subtitles.ass"
+
+    ass_path.write_text(
+        ass_header + "\n".join(ass_lines) + "\n",
+        encoding="utf-8"
+    )
+
+    return ass_path
 
 
 subtitle_path = create_subtitles(
@@ -1146,6 +1212,49 @@ scene_duration = duration / scene_count
 
 scene_files = []
 
+UP_W = WIDTH * 2
+UP_H = HEIGHT * 2
+
+
+def motion_expr(kind, frames):
+    """
+    Return (zoom, x, y) untuk filter zoompan.
+    6 gaya gerak: zoom in, zoom out, pan kanan,
+    pan kiri, pan bawah, zoom in ke pojok.
+    """
+
+    n = max(frames - 1, 1)
+
+    p = f"on/{n}"
+
+    zr = round(ZOOM_MAX - 1.0, 4)
+
+    cx = "iw/2-(iw/zoom/2)"
+    cy = "ih/2-(ih/zoom/2)"
+
+    if kind == 0:   # zoom in ke tengah
+        return f"1+{zr}*{p}", cx, cy
+
+    if kind == 1:   # zoom out
+        return f"{ZOOM_MAX}-{zr}*{p}", cx, cy
+
+    if kind == 2:   # pan kiri ke kanan
+        return str(ZOOM_MAX), f"(iw-iw/zoom)*{p}", cy
+
+    if kind == 3:   # pan kanan ke kiri
+        return str(ZOOM_MAX), f"(iw-iw/zoom)*(1-{p})", cy
+
+    if kind == 4:   # pan atas ke bawah
+        return str(ZOOM_MAX), cx, f"(ih-ih/zoom)*{p}"
+
+    # zoom in menuju pojok kanan atas
+    return (
+        f"1+{zr}*{p}",
+        f"(iw-iw/zoom)*{p}",
+        f"(ih-ih/zoom)*(1-{p})"
+    )
+
+
 print("\nMERENDER VISUAL...")
 
 for index, image_path in enumerate(images):
@@ -1162,19 +1271,26 @@ for index, image_path in enumerate(images):
         )
     )
 
-    # Efek zoom perlahan.
-    zoom_filter = (
-        "zoompan="
-        f"z='min(zoom+0.0007,{ZOOM_MAX})':"
-        "x='iw/2-(iw/zoom/2)':"
-        "y='ih/2-(ih/zoom/2)':"
-        f"d=1:s={WIDTH}x{HEIGHT}:fps={FPS}"
+        # Efek gerak bergantian per adegan.
+    zoom_expr, x_expr, y_expr = motion_expr(
+        index % 6,
+        frames
     )
 
+    zoom_filter = (
+        "zoompan="
+        f"z='{zoom_expr}':"
+        f"x='{x_expr}':"
+        f"y='{y_expr}':"
+        f"d={frames}:s={WIDTH}x{HEIGHT}:fps={FPS}"
+    )
+
+    # Gambar diperbesar 2x dulu agar gerakan halus
+    # (tidak patah-patah).
     video_filter = (
-        f"scale={WIDTH}:{HEIGHT}:"
+        f"scale={UP_W}:{UP_H}:"
         "force_original_aspect_ratio=increase,"
-        f"crop={WIDTH}:{HEIGHT},"
+        f"crop={UP_W}:{UP_H},"
         + zoom_filter
         + ",setsar=1"
     )
@@ -1182,9 +1298,6 @@ for index, image_path in enumerate(images):
     command = [
         "ffmpeg",
         "-y",
-
-        "-loop", "1",
-        "-framerate", str(FPS),
 
         "-i", str(image_path),
 
@@ -1285,20 +1398,9 @@ subtitle_absolute = subtitle_absolute.replace(
 )
 
 subtitle_filter = (
-    "subtitles=filename='"
+    "ass=filename='"
     + subtitle_absolute
-    + "':force_style='"
-    "FontName=DejaVu Sans,"
-    f"FontSize={FONT_SIZE},"
-    "Bold=1,"
-    "PrimaryColour=&H00FFFFFF,"
-    "OutlineColour=&H00000000,"
-    "BorderStyle=1,"
-    "Outline=2,"
-    "Shadow=1,"
-    "Alignment=2,"
-    "MarginV=180"
-    "'"
+    + "'"
 )
 
 print("\nRENDER VIDEO FINAL...")
