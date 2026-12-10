@@ -1,0 +1,41 @@
+name: AI YouTube Video Generator
+
+on:
+  workflow_dispatch:
+
+jobs:
+  generate-video:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Ambil kode
+        uses: actions/checkout@v4
+
+      - name: Siapkan Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Instal FFmpeg
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg fonts-dejavu-core
+
+      - name: Instal pustaka
+        run: |
+          pip install -r requirements.txt
+
+      - name: Buat naskah AI
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: python generate.py
+
+      - name: Buat suara dan video
+        run: python render.py
+
+      - name: Simpan video
+        uses: actions/upload-artifact@v4
+        with:
+          name: hasil-video-youtube
+          path: output/
+          retention-days: 7
