@@ -2,8 +2,10 @@ import os
 import re
 import json
 import time
+import random
 import urllib.request
 import urllib.error
+from pathlib import Path
 
 BASE_URL = "https://generativelanguage.googleapis.com/v1beta"
 API_KEY = os.environ.get("GEMINI_API_KEY", "").strip()
@@ -14,6 +16,55 @@ if not API_KEY:
     )
 
 SCENE_COUNT = int(os.environ.get("SCENE_COUNT", "6"))
+
+TOPICS = [
+    "sejarah peradaban kuno dan artefak nyata",
+    "fenomena biologi dan perilaku hewan unik",
+    "penemuan teknologi dan rekayasa mesin",
+    "geologi, gunung api, dan misteri kedalaman laut",
+    "sejarah maritim, penjelajahan, dan peta kuno",
+    "ilmu kimia, cahaya, dan fisika sehari-hari",
+    "arsitektur bersejarah dan keajaiban konstruksi",
+    "sejarah kedokteran dan penemuan ilmiah penting",
+    "fenomena cuaca ekstrem dan iklim bumi",
+    "bahasa, sistem tulisan, dan asal-usul kata"
+]
+
+HISTORY_FILE = Path("cache/recent_titles.json")
+HISTORY_FILE.parent.mkdir(parents=True, exist_ok=True)
+
+
+def load_recent_titles():
+    if HISTORY_FILE.exists():
+        try:
+            loaded = json.loads(HISTORY_FILE.read_text(encoding="utf-8"))
+            if isinstance(loaded, list):
+                return [str(t).strip() for t in loaded if str(t).strip()]
+        except Exception:
+            pass
+    return []
+
+
+def save_recent_title(title_text):
+    titles = load_recent_titles()
+    titles.append(title_text)
+    titles = titles[-25:]
+    HISTORY_FILE.write_text(
+        json.dumps(titles, ensure_ascii=False, indent=2),
+        encoding="utf-8"
+    )
+
+
+recent_titles = load_recent_titles()
+chosen_topic = random.choice(TOPICS)
+
+avoid_clause = ""
+if recent_titles:
+    avoid_clause = (
+        "\nJANGAN pilih topik atau judul yang sama atau mirip dengan judul berikut: "
+        + "; ".join(recent_titles[-12:])
+        + "."
+    )
 
 
 # ==========================================
@@ -67,6 +118,7 @@ def model_priority(name):
 
 models.sort(key=model_priority)
 print("Model tersedia:", models)
+print("Topik terpilih:", chosen_topic)
 
 
 # ==========================================
@@ -76,8 +128,9 @@ print("Model tersedia:", models)
 prompt = f"""
 Buat satu naskah YouTube Shorts berbahasa Indonesia.
 
-Tema:
-Fakta menarik sains, teknologi, sejarah, alam semesta, alam, dan pengetahuan umum.
+Kategori wajib kali ini:
+{chosen_topic}
+{avoid_clause}
 
 SYARAT NASKAH:
 1. Durasi target sekitar 40-50 detik (total sekitar 105-130 kata).
@@ -123,7 +176,7 @@ def generate(model):
         ],
         "generationConfig": {
             "responseMimeType": "application/json",
-            "temperature": 0.75
+            "temperature": 0.85
         }
     }
 
@@ -217,6 +270,7 @@ def validate_and_normalize(candidate):
 
     return {
         "title": title,
+        "topic": chosen_topic,
         "narration": full_narration,
         "description": description,
         "hashtags": cleaned_tags,
@@ -276,7 +330,7 @@ if not data:
 
 
 # ==========================================
-# SIMPAN HASIL
+# SIMPAN HASIL & RIWAYAT JUDUL
 # ==========================================
 
 os.makedirs("output", exist_ok=True)
@@ -285,8 +339,11 @@ output_file = os.path.join("output", "script.json")
 with open(output_file, "w", encoding="utf-8") as f:
     json.dump(data, f, ensure_ascii=False, indent=2)
 
+save_recent_title(data["title"])
+
 print("\nNASKAH BERHASIL DIBUAT!")
 print("Model:", selected_model)
+print("Topik:", data["topic"])
 print("Judul:", data["title"])
 print("Jumlah kata narasi:", len(data["narration"].split()))
 print("\nAdegan:")
