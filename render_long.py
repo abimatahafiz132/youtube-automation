@@ -1,18 +1,8 @@
-
 import json
-import math
 import subprocess
 import urllib.parse
 import urllib.request
-import re
-import asyncio
 from pathlib import Path
-
-import edge_tts
-
-# ==========================================
-# KONFIGURASI
-# ==========================================
 
 OUTPUT = Path("output")
 SCRIPT_FILE = OUTPUT / "long_script.json"
@@ -32,12 +22,7 @@ USER_AGENT = (
 )
 
 
-# ==========================================
-# MENJALANKAN PROSES AUDIO
-# ==========================================
-
 def ensure_audio():
-
     if AUDIO_FILE.exists() and AUDIO_FILE.stat().st_size > 10000:
         print("Audio sudah tersedia.")
         return
@@ -50,27 +35,16 @@ def ensure_audio():
     )
 
 
-# ==========================================
-# MEMBACA NASKAH
-# ==========================================
-
 def load_script():
-
     with open(
         SCRIPT_FILE,
         "r",
         encoding="utf-8"
     ) as file:
-
         return json.load(file)
 
 
-# ==========================================
-# MENCARI GAMBAR WIKIMEDIA
-# ==========================================
-
 def search_wikimedia(query):
-
     params = {
         "action": "query",
         "generator": "search",
@@ -99,8 +73,7 @@ def search_wikimedia(query):
         request,
         timeout=60
     ) as response:
-
-        data = json.loads(response.read())
+        data = json.loads(response.read().decode("utf-8"))
 
     pages = data.get(
         "query", {}
@@ -109,7 +82,6 @@ def search_wikimedia(query):
     results = []
 
     for page in pages.values():
-
         info = page.get(
             "imageinfo", []
         )
@@ -118,7 +90,6 @@ def search_wikimedia(query):
             continue
 
         image = info[0]
-
         image_url = image.get("thumburl") or image.get("url")
 
         if not image_url:
@@ -144,12 +115,7 @@ def search_wikimedia(query):
     return results
 
 
-# ==========================================
-# MENGUNDUH GAMBAR
-# ==========================================
-
 def download_image(url, destination):
-
     request = urllib.request.Request(
         url,
         headers={"User-Agent": USER_AGENT}
@@ -159,7 +125,6 @@ def download_image(url, destination):
         request,
         timeout=90
     ) as response:
-
         content = response.read()
 
     if len(content) < 10000:
@@ -170,7 +135,6 @@ def download_image(url, destination):
 
 
 def collect_visuals(script):
-
     VISUAL_DIR.mkdir(
         parents=True,
         exist_ok=True
@@ -180,28 +144,23 @@ def collect_visuals(script):
     credits = []
     index = 0
 
-    for chapter in script["chapters"]:
-
+    for chapter in script.get("chapters", []):
         queries = chapter.get(
             "visual_queries", []
         )
 
         for query in queries:
-
             if len(images) >= 24:
                 break
 
             try:
-
                 print("Mencari visual:", query)
-
                 results = search_wikimedia(query)
 
                 if not results:
                     continue
 
                 selected = results[0]
-
                 index += 1
 
                 destination = VISUAL_DIR / (
@@ -228,7 +187,6 @@ def collect_visuals(script):
                 )
 
             except Exception as error:
-
                 print(
                     "Visual gagal:",
                     str(error)
@@ -245,7 +203,6 @@ def collect_visuals(script):
         "w",
         encoding="utf-8"
     ) as file:
-
         json.dump(
             credits,
             file,
@@ -256,12 +213,7 @@ def collect_visuals(script):
     return images
 
 
-# ==========================================
-# MEMERIKSA DURASI AUDIO
-# ==========================================
-
 def get_audio_duration():
-
     command = [
         "ffprobe",
         "-v", "error",
@@ -277,20 +229,22 @@ def get_audio_duration():
         check=True
     )
 
-    return float(result.stdout.strip())
+    dur = float(result.stdout.strip())
+    if dur <= 0:
+        raise RuntimeError("Durasi audio tidak valid.")
+    return dur
 
-
-# ==========================================
-# MEMBUAT SUBTITLE SRT
-# ==========================================
 
 def format_time(seconds):
-
+    safe_seconds = max(0.0, float(seconds))
     milliseconds = int(
-        (seconds - int(seconds)) * 1000
+        round((safe_seconds - int(safe_seconds)) * 1000)
     )
+    total = int(safe_seconds)
 
-    total = int(seconds)
+    if milliseconds >= 1000:
+        total += 1
+        milliseconds = 0
 
     hours = total // 3600
     minutes = (total % 3600) // 60
@@ -305,24 +259,21 @@ def format_time(seconds):
 
 
 def create_subtitles(script, duration):
-
     segments = []
 
-    for chapter in script["chapters"]:
-
-        text = chapter.get(
+    for chapter in script.get("chapters", []):
+        text = str(chapter.get(
             "narration", ""
-        )
+        )).strip()
 
         words = text.split()
 
         for i in range(0, len(words), 12):
-
             sentence = " ".join(
                 words[i:i + 12]
             )
-
-            segments.append(sentence)
+            if sentence:
+                segments.append(sentence)
 
     if not segments:
         raise RuntimeError("Subtitle kosong.")
@@ -338,18 +289,14 @@ def create_subtitles(script, duration):
     for number, segment in enumerate(
         segments, start=1
     ):
-
         word_count = len(segment.split())
 
         segment_duration = (
             duration * word_count / total_words
         )
 
-        start = current
-        end = min(
-            duration,
-            current + segment_duration
-        )
+        start = min(current, max(0.0, duration - 0.1))
+        end = min(duration, max(start + 0.1, current + segment_duration))
 
         subtitle_lines.extend([
             str(number),
@@ -365,20 +312,13 @@ def create_subtitles(script, duration):
         "w",
         encoding="utf-8"
     ) as file:
-
         file.write("\n".join(subtitle_lines))
 
     print("Subtitle berhasil dibuat.")
 
 
-# ==========================================
-# MEMBUAT SLIDESHOW
-# ==========================================
-
 def create_slideshow(images, duration):
-
     concat_file = OUTPUT / "long_slideshow.txt"
-
     image_duration = duration / len(images)
 
     with open(
@@ -386,39 +326,29 @@ def create_slideshow(images, duration):
         "w",
         encoding="utf-8"
     ) as file:
-
         for image in images:
+            resolved_path = str(image.resolve()).replace("'", "'\\''")
+            file.write(f"file '{resolved_path}'\n")
+            file.write(f"duration {image_duration:.4f}\n")
 
-            file.write(
-                f"file '{image.resolve()}'\n"
-            )
-
-            file.write(
-                f"duration {image_duration:.4f}\n"
-            )
-
-        # Ulangi gambar terakhir untuk concat demuxer
-        file.write(
-            f"file '{images[-1].resolve()}'\n"
-        )
+        last_resolved = str(images[-1].resolve()).replace("'", "'\\''")
+        file.write(f"file '{last_resolved}'\n")
 
     return concat_file
 
 
-# ==========================================
-# MERENDER VIDEO
-# ==========================================
-
 def render_video(images, duration):
-
     concat_file = create_slideshow(
         images,
         duration
     )
 
-    subtitle_path = str(
-        SUBTITLE_FILE.resolve()
-    ).replace("\\", "/").replace(":", "\\:")
+    subtitle_path = (
+        str(SUBTITLE_FILE.resolve())
+        .replace("\\", "/")
+        .replace(":", "\\:")
+        .replace("'", "\\'")
+    )
 
     video_filter = (
         f"scale={WIDTH}:{HEIGHT}:"
@@ -472,22 +402,14 @@ def render_video(images, duration):
     print("Video selesai:", VIDEO_FILE)
 
 
-# ==========================================
-# PROGRAM UTAMA
-# ==========================================
-
 def main():
-
     print("=" * 50)
     print("AI YOUTUBE LONG VIDEO RENDERER")
     print("=" * 50)
 
     OUTPUT.mkdir(exist_ok=True)
-
     ensure_audio()
-
     script = load_script()
-
     duration = get_audio_duration()
 
     print(
@@ -497,16 +419,8 @@ def main():
     )
 
     images = collect_visuals(script)
-
-    create_subtitles(
-        script,
-        duration
-    )
-
-    render_video(
-        images,
-        duration
-    )
+    create_subtitles(script, duration)
+    render_video(images, duration)
 
     print("=" * 50)
     print("PRODUKSI VIDEO PANJANG SELESAI")
