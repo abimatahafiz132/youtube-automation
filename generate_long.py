@@ -1,16 +1,11 @@
-
 import os
+import re
 import json
 import time
 import urllib.request
-import urllib.error
 from pathlib import Path
 
-# ==========================================
-# KONFIGURASI
-# ==========================================
-
-API_KEY = os.environ.get("GEMINI_API_KEY")
+API_KEY = os.environ.get("GEMINI_API_KEY", "").strip()
 TOPIC = os.environ.get(
     "VIDEO_TOPIC",
     "Mengapa Bumi Semakin Panas?"
@@ -38,12 +33,14 @@ if DURATION not in [5, 10, 15, 20, 30]:
 OUTPUT_DIR.mkdir(exist_ok=True)
 
 
-# ==========================================
-# MEMILIH MODEL GEMINI
-# ==========================================
+def strip_code_fences(raw_text):
+    cleaned = raw_text.strip()
+    cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned, flags=re.IGNORECASE)
+    cleaned = re.sub(r"\s*```$", "", cleaned)
+    return cleaned.strip()
+
 
 def get_gemini_model():
-
     url = (
         "https://generativelanguage.googleapis.com/"
         "v1beta/models?key=" + API_KEY
@@ -58,17 +55,14 @@ def get_gemini_model():
         request,
         timeout=60
     ) as response:
-
-        data = json.loads(response.read())
+        data = json.loads(response.read().decode("utf-8"))
 
     available = []
 
     for model in data.get("models", []):
-
         methods = model.get(
             "supportedGenerationMethods", []
         )
-
         name = model.get("name", "")
 
         if (
@@ -98,12 +92,7 @@ def get_gemini_model():
     return available[0]
 
 
-# ==========================================
-# MENGIRIM PERMINTAAN KE GEMINI
-# ==========================================
-
 def ask_gemini(model, prompt):
-
     url = (
         "https://generativelanguage.googleapis.com/"
         f"v1beta/models/{model}:generateContent"
@@ -138,8 +127,7 @@ def ask_gemini(model, prompt):
         request,
         timeout=300
     ) as response:
-
-        result = json.loads(response.read())
+        result = json.loads(response.read().decode("utf-8"))
 
     candidates = result.get("candidates", [])
 
@@ -163,20 +151,10 @@ def ask_gemini(model, prompt):
             "Jawaban Gemini kosong."
         )
 
-    # Membersihkan kemungkinan code fence
-    if text.startswith("```"):
-        text = text.replace("```json", "", 1)
-        text = text.replace("```", "").strip()
+    return json.loads(strip_code_fences(text))
 
-    return json.loads(text)
-
-
-# ==========================================
-# MEMBAGI VIDEO MENJADI BAB
-# ==========================================
 
 def create_chapter_plan():
-
     chapter_count = max(
         2,
         (DURATION + 3) // 4
@@ -193,7 +171,6 @@ def create_chapter_plan():
     chapters = []
 
     for i in range(chapter_count):
-
         chapters.append({
             "chapter_number": i + 1,
             "target_words": target_per_chapter
@@ -202,16 +179,11 @@ def create_chapter_plan():
     return chapters
 
 
-# ==========================================
-# MEMBUAT NASKAH SETIAP BAB
-# ==========================================
-
 def generate_chapter(
     model,
     chapter,
     total_chapters
 ):
-
     number = chapter["chapter_number"]
     target_words = chapter["target_words"]
 
@@ -292,17 +264,15 @@ Jangan menambahkan teks di luar JSON.
     last_error = None
 
     for attempt in range(3):
-
         try:
-
             result = ask_gemini(
                 model,
                 prompt
             )
 
-            narration = result.get(
+            narration = str(result.get(
                 "narration", ""
-            ).strip()
+            )).strip()
 
             if len(narration.split()) < (
                 target_words * 0.70
@@ -318,10 +288,18 @@ Jangan menambahkan teks di luar JSON.
             result["actual_words"] = len(
                 narration.split()
             )
-
-            result["visual_queries"] = (
-                result.get("visual_queries", [])[:6]
-            )
+            result["chapter_title"] = str(
+                result.get("chapter_title", f"Bab {number}")
+            ).strip()
+            result["chapter_summary"] = str(
+                result.get("chapter_summary", "")
+            ).strip()
+            result["narration"] = narration
+            result["visual_queries"] = [
+                str(q).strip()
+                for q in result.get("visual_queries", [])[:6]
+                if str(q).strip()
+            ]
 
             print(
                 "Naskah berhasil:",
@@ -332,7 +310,6 @@ Jangan menambahkan teks di luar JSON.
             return result
 
         except Exception as error:
-
             last_error = error
 
             print(
@@ -348,18 +325,12 @@ Jangan menambahkan teks di luar JSON.
     )
 
 
-# ==========================================
-# MENYIMPAN HASIL
-# ==========================================
-
 def save_script(script):
-
     with open(
         OUTPUT_FILE,
         "w",
         encoding="utf-8"
     ) as file:
-
         json.dump(
             script,
             file,
@@ -368,12 +339,7 @@ def save_script(script):
         )
 
 
-# ==========================================
-# PROGRAM UTAMA
-# ==========================================
-
 def main():
-
     print("=" * 50)
     print("AI YOUTUBE LONG VIDEO SCRIPT GENERATOR")
     print("=" * 50)
@@ -394,7 +360,6 @@ def main():
     }
 
     for chapter in chapter_plan:
-
         result = generate_chapter(
             model,
             chapter,
@@ -402,8 +367,6 @@ def main():
         )
 
         script["chapters"].append(result)
-
-        # Simpan setelah setiap bab
         save_script(script)
 
         print(
