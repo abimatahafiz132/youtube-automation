@@ -1,0 +1,79 @@
+
+name: AI YouTube Long Video Generator
+
+on:
+  workflow_dispatch:
+    inputs:
+      topic:
+        description: "Topik video"
+        required: true
+        type: string
+        default: "Mengapa Bumi Semakin Panas?"
+      duration:
+        description: "Durasi video dalam menit"
+        required: true
+        type: choice
+        options:
+          - "5"
+          - "10"
+          - "15"
+          - "20"
+          - "30"
+        default: "30"
+
+permissions:
+  contents: read
+
+jobs:
+  generate-long-video:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+
+    steps:
+      - name: Download repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install FFmpeg
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg
+
+      - name: Install Python packages
+        run: |
+          pip install -r requirements.txt
+
+      - name: Generate long video script
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          VIDEO_TOPIC: ${{ inputs.topic }}
+          VIDEO_DURATION: ${{ inputs.duration }}
+        run: |
+          python generate_long.py
+
+      - name: Render long video
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: |
+          python render_long.py
+
+      - name: Upload long video
+        env:
+          YOUTUBE_CLIENT_ID: ${{ secrets.YOUTUBE_CLIENT_ID }}
+          YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
+          YOUTUBE_REFRESH_TOKEN: ${{ secrets.YOUTUBE_REFRESH_TOKEN }}
+        run: |
+          python upload_long.py
+
+      - name: Save output files
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: long-video-output
+          path: output/
+          if-no-files-found: ignore
+          retention-days: 7
