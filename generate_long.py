@@ -3,8 +3,14 @@ import re
 import json
 import time
 import urllib.request
+import urllib.error
 from pathlib import Path
 
+# ==========================================
+# KONFIGURASI
+# ==========================================
+
+BASE_URL = "https://generativelanguage.googleapis.com/v1beta"
 API_KEY = os.environ.get("GEMINI_API_KEY", "").strip()
 TOPIC = os.environ.get(
     "VIDEO_TOPIC",
@@ -33,6 +39,10 @@ if DURATION not in [5, 10, 15, 20, 30]:
 OUTPUT_DIR.mkdir(exist_ok=True)
 
 
+# ==========================================
+# UTILITAS TEKS & MODEL GEMINI
+# ==========================================
+
 def strip_code_fences(raw_text):
     cleaned = raw_text.strip()
     cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned, flags=re.IGNORECASE)
@@ -40,15 +50,30 @@ def strip_code_fences(raw_text):
     return cleaned.strip()
 
 
-def get_gemini_model():
-    url = (
-        "https://generativelanguage.googleapis.com/"
-        "v1beta/models?key=" + API_KEY
-    )
+def model_priority(name):
+    n = name.lower()
+    if "flash-lite" in n:
+        return 50
+    if "3.1" in n:
+        return 10
+    if "3" in n:
+        return 20
+    if "2.5" in n:
+        return 30
+    if "2.0" in n:
+        return 40
+    if "1.5" in n:
+        return 55
+    if "latest" in n:
+        return 60
+    return 70
 
+
+def get_gemini_models():
+    url = BASE_URL + "/models?pageSize=1000"
     request = urllib.request.Request(
         url,
-        headers={"Content-Type": "application/json"}
+        headers={"x-goog-api-key": API_KEY}
     )
 
     with urllib.request.urlopen(
@@ -63,13 +88,14 @@ def get_gemini_model():
         methods = model.get(
             "supportedGenerationMethods", []
         )
-        name = model.get("name", "")
+        name = model.get("name", "").replace("models/", "", 1)
 
         if (
             "generateContent" in methods
             and "flash" in name.lower()
+            and name not in available
         ):
-            available.append(name.replace("models/", ""))
+            available.append(name)
 
     if not available:
         raise RuntimeError(
@@ -77,27 +103,17 @@ def get_gemini_model():
             "yang mendukung generateContent."
         )
 
-    preferred = [
-        "gemini-2.5-flash",
-        "gemini-2.0-flash",
-        "gemini-1.5-flash"
-    ]
+    available.sort(key=model_priority)
+    print("Model Flash tersedia:", available)
+    return available
 
-    for model in preferred:
-        if model in available:
-            print("Model terpilih:", model)
-            return model
 
-    print("Model terpilih:", available[0])
-    return available[0]
-
+# ==========================================
+# MENGIRIM PERMINTAAN KE GEMINI
+# ==========================================
 
 def ask_gemini(model, prompt):
-    url = (
-        "https://generativelanguage.googleapis.com/"
-        f"v1beta/models/{model}:generateContent"
-        f"?key={API_KEY}"
-    )
+    url = f"{BASE_URL}/models/{model}:generateContent"
 
     body = {
         "contents": [
@@ -118,7 +134,8 @@ def ask_gemini(model, prompt):
         url,
         data=json.dumps(body).encode("utf-8"),
         headers={
-            "Content-Type": "application/json"
+            "Content-Type": "application/json",
+            "x-goog-api-key": API_KEY
         },
         method="POST"
     )
@@ -154,6 +171,10 @@ def ask_gemini(model, prompt):
     return json.loads(strip_code_fences(text))
 
 
+# ==========================================
+# MEMBAGI VIDEO MENJADI BAB
+# ==========================================
+
 def create_chapter_plan():
     chapter_count = max(
         2,
@@ -179,8 +200,12 @@ def create_chapter_plan():
     return chapters
 
 
+# ==========================================
+# MEMBUAT NASKAH SETIAP BAB
+# ==========================================
+
 def generate_chapter(
-    model,
+    models,
     chapter,
     total_chapters
 ):
@@ -263,67 +288,88 @@ Jangan menambahkan teks di luar JSON.
 
     last_error = None
 
-    for attempt in range(3):
-        try:
-            result = ask_gemini(
-                model,
-                prompt
-            )
+    for model in models:
+        print(f"Menggunakan model: {model}")
 
-            narration = str(result.get(
-                "narration", ""
-            )).strip()
-
-            if len(narration.split()) < (
-                target_words * 0.70
-            ):
-                raise RuntimeError(
-                    "Naskah terlalu pendek: "
-                    + str(len(narration.split()))
-                    + " kata."
+        for attempt in range(2):
+            try:
+                result = ask_gemini(
+                    model,
+                    prompt
                 )
 
-            result["chapter_number"] = number
-            result["target_words"] = target_words
-            result["actual_words"] = len(
-                narration.split()
-            )
-            result["chapter_title"] = str(
-                result.get("chapter_title", f"Bab {number}")
-            ).strip()
-            result["chapter_summary"] = str(
-                result.get("chapter_summary", "")
-            ).strip()
-            result["narration"] = narration
-            result["visual_queries"] = [
-                str(q).strip()
-                for q in result.get("visual_queries", [])[:6]
-                if str(q).strip()
-            ]
+                narration = str(result.get(
+                    "narration", ""
+                )).strip()
 
-            print(
-                "Naskah berhasil:",
-                result["actual_words"],
-                "kata."
-            )
+                if len(narration.split()) < (
+                    target_words * 0.70
+                ):
+                    raise RuntimeError(
+                        "Naskah terlalu pendek: "
+                        + str(len(narration.split()))
+                        + " kata."
+                    )
 
-            return result
+                result["chapter_number"] = number
+                result["target_words"] = target_words
+                result["actual_words"] = len(
+                    narration.split()
+                )
+                result["chapter_title"] = str(
+                    result.get("chapter_title", f"Bab {number}")
+                ).strip()
+                result["chapter_summary"] = str(
+                    result.get("chapter_summary", "")
+                ).strip()
+                result["narration"] = narration
+                result["visual_queries"] = [
+                    str(q).strip()
+                    for q in result.get("visual_queries", [])[:6]
+                    if str(q).strip()
+                ]
 
-        except Exception as error:
-            last_error = error
+                print(
+                    "Naskah berhasil:",
+                    result["actual_words"],
+                    "kata."
+                )
 
-            print(
-                f"Percobaan {attempt + 1}/3 gagal:",
-                str(error)
-            )
+                return result
 
-            if attempt < 2:
-                time.sleep(10 * (attempt + 1))
+            except urllib.error.HTTPError as error:
+                detail = error.read().decode("utf-8", errors="replace")
+                last_error = RuntimeError(
+                    f"HTTP {error.code} ({model}): {detail[:300]}"
+                )
+                print(
+                    f"Percobaan {attempt + 1}/2 gagal pada {model}: HTTP {error.code}"
+                )
+
+                if error.code == 404:
+                    break
+
+                if error.code not in (429, 500, 502, 503, 504):
+                    break
+
+                time.sleep(5 * (attempt + 1))
+
+            except Exception as error:
+                last_error = error
+                print(
+                    f"Percobaan {attempt + 1}/2 gagal pada {model}:",
+                    str(error)
+                )
+                time.sleep(3 * (attempt + 1))
 
     raise RuntimeError(
         f"Gagal membuat BAB {number}: {last_error}"
     )
 
+
+# ==========================================
+# MENYIMPAN HASIL
+# ==========================================
 
 def save_script(script):
     with open(
@@ -339,6 +385,10 @@ def save_script(script):
         )
 
 
+# ==========================================
+# PROGRAM UTAMA
+# ==========================================
+
 def main():
     print("=" * 50)
     print("AI YOUTUBE LONG VIDEO SCRIPT GENERATOR")
@@ -347,7 +397,7 @@ def main():
     print("Topik:", TOPIC)
     print("Durasi target:", DURATION, "menit")
 
-    model = get_gemini_model()
+    models = get_gemini_models()
 
     chapter_plan = create_chapter_plan()
 
@@ -355,13 +405,13 @@ def main():
         "title": TOPIC,
         "duration_minutes": DURATION,
         "language": "Indonesian",
-        "model": model,
+        "models_tried": models,
         "chapters": []
     }
 
     for chapter in chapter_plan:
         result = generate_chapter(
-            model,
+            models,
             chapter,
             len(chapter_plan)
         )
