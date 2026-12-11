@@ -1,4 +1,3 @@
-
 import os
 import sys
 import json
@@ -10,11 +9,6 @@ from google.auth.transport.requests import Request
 from googleapiclient.discovery import build
 from googleapiclient.http import MediaFileUpload
 from googleapiclient.errors import HttpError
-
-
-# ==========================================
-# KONFIGURASI
-# ==========================================
 
 SCOPES = [
     "https://www.googleapis.com/auth/youtube.upload"
@@ -51,12 +45,7 @@ RETRIABLE_STATUS = (500, 502, 503, 504)
 MAX_RETRIES = 6
 
 
-# ==========================================
-# MEMBACA SECRETS
-# ==========================================
-
 def get_credentials():
-
     client_id = os.environ.get("YOUTUBE_CLIENT_ID")
     client_secret = os.environ.get("YOUTUBE_CLIENT_SECRET")
     refresh_token = os.environ.get("YOUTUBE_REFRESH_TOKEN")
@@ -80,16 +69,10 @@ def get_credentials():
     )
 
     credentials.refresh(Request())
-
     return credentials
 
 
-# ==========================================
-# MEMBACA NASKAH
-# ==========================================
-
 def clean_text(value):
-
     return (
         str(value or "")
         .replace("<", "")
@@ -98,8 +81,36 @@ def clean_text(value):
     )
 
 
-def read_script():
+def build_safe_description(title, chapters):
+    parts = [title]
 
+    for chapter in chapters:
+        chapter_title = clean_text(
+            chapter.get("chapter_title", "")
+        )
+        summary = clean_text(
+            chapter.get("chapter_summary", "")
+        )
+
+        block_lines = [line for line in [chapter_title, summary] if line]
+        if block_lines:
+            parts.append("\n".join(block_lines))
+
+    footer = (
+        "Video edukasi dokumenter "
+        "yang dibuat dengan bantuan AI.\n\n"
+        "#dokumenter #edukasi #pengetahuan"
+    )
+    parts.append(footer)
+
+    full_desc = "\n\n".join(parts)
+    if len(full_desc) <= 4900:
+        return full_desc
+
+    return full_desc[:4897].rstrip() + "..."
+
+
+def read_script():
     if not os.path.exists(SCRIPT_PATH):
         sys.exit(
             "ERROR: long_script.json tidak ditemukan."
@@ -110,7 +121,6 @@ def read_script():
         "r",
         encoding="utf-8"
     ) as file:
-
         data = json.load(file)
 
     title = clean_text(
@@ -129,63 +139,26 @@ def read_script():
             "ERROR: Bab naskah tidak ditemukan."
         )
 
-    summaries = []
-
-    for chapter in chapters:
-
-        chapter_title = clean_text(
-            chapter.get("chapter_title", "")
-        )
-
-        summary = clean_text(
-            chapter.get("chapter_summary", "")
-        )
-
-        if summary:
-
-            summaries.append(
-                chapter_title + "\n" + summary
-            )
-
-    description = (
-        title
-        + "\n\n"
-        + "\n\n".join(summaries)
-        + "\n\nVideo edukasi dokumenter "
-        "yang dibuat dengan bantuan AI."
-        + "\n\n#dokumenter #edukasi #pengetahuan"
-    )
-
+    description = build_safe_description(title, chapters)
     tags = DEFAULT_TAGS.copy()
 
     return (
         title[:100],
-        description.encode("utf-8")[:4900].decode(
-            "utf-8", "ignore"
-        ),
+        description,
         tags
     )
 
 
-# ==========================================
-# MENJELASKAN ERROR YOUTUBE
-# ==========================================
-
 def error_reason(error):
-
     try:
-
         details = json.loads(
             error.content.decode("utf-8")
         )
-
         errors = details.get(
             "error", {}
         ).get("errors", [])
-
         if errors:
             return errors[0].get("reason", "")
-
     except Exception:
         pass
 
@@ -193,7 +166,6 @@ def error_reason(error):
 
 
 def explain_error(error):
-
     reason = error_reason(error)
 
     messages = {
@@ -220,12 +192,7 @@ def explain_error(error):
     )
 
 
-# ==========================================
-# UPLOAD VIDEO
-# ==========================================
-
 def upload_video(youtube, title, description, tags):
-
     print("\nMemulai upload video panjang...")
 
     body = {
@@ -259,14 +226,11 @@ def upload_video(youtube, title, description, tags):
     retry = 0
 
     while response is None:
-
         try:
-
             status, response = request.next_chunk()
             retry = 0
 
             if status:
-
                 print(
                     "Progres upload: {:.1f}%".format(
                         status.progress() * 100
@@ -274,13 +238,11 @@ def upload_video(youtube, title, description, tags):
                 )
 
         except HttpError as error:
-
             if (
                 error.resp.status in RETRIABLE_STATUS
                 and retry < MAX_RETRIES
             ):
                 retry += 1
-
             else:
                 raise RuntimeError(
                     explain_error(error)
@@ -293,18 +255,15 @@ def upload_video(youtube, title, description, tags):
                 round(wait),
                 "detik."
             )
-
             time.sleep(wait)
 
         except OSError as error:
-
             if retry >= MAX_RETRIES:
                 raise RuntimeError(
                     "Gangguan jaringan: " + str(error)
                 )
 
             retry += 1
-
             wait = min(60, 2 ** retry) + random.random()
 
             print(
@@ -312,7 +271,6 @@ def upload_video(youtube, title, description, tags):
                 round(wait),
                 "detik."
             )
-
             time.sleep(wait)
 
     video_id = response.get("id")
@@ -325,18 +283,11 @@ def upload_video(youtube, title, description, tags):
     return video_id
 
 
-# ==========================================
-# UPLOAD THUMBNAIL
-# ==========================================
-
 def upload_thumbnail(youtube, video_id):
-
     if not os.path.exists(THUMBNAIL_PATH):
-
         print(
             "PERINGATAN: Thumbnail tidak ditemukan."
         )
-
         return False
 
     print("\nMemasang thumbnail YouTube...")
@@ -348,34 +299,24 @@ def upload_thumbnail(youtube, video_id):
     )
 
     try:
-
         youtube.thumbnails().set(
             videoId=video_id,
             media_body=media
         ).execute()
 
         print("Thumbnail berhasil dipasang.")
-
         return True
 
     except HttpError as error:
-
         print(
             "PERINGATAN: Video sudah terupload, "
             "tetapi thumbnail gagal dipasang."
         )
-
         print(explain_error(error))
-
         return False
 
 
-# ==========================================
-# PROGRAM UTAMA
-# ==========================================
-
 def main():
-
     print("=" * 50)
     print("AI YOUTUBE LONG VIDEO UPLOADER")
     print("=" * 50)
@@ -403,17 +344,13 @@ def main():
     print("\nMenghubungkan ke Google OAuth...")
 
     try:
-
         credentials = get_credentials()
-
         youtube = build(
             "youtube",
             "v3",
             credentials=credentials
         )
-
     except Exception as error:
-
         sys.exit(
             "ERROR autentikasi Google: " + str(error)
         )
@@ -421,16 +358,13 @@ def main():
     print("Autentikasi berhasil.")
 
     try:
-
         video_id = upload_video(
             youtube,
             title,
             description,
             tags
         )
-
     except Exception as error:
-
         sys.exit(str(error))
 
     video_url = (
@@ -442,7 +376,6 @@ def main():
     print("Video ID:", video_id)
     print("Link:", video_url)
 
-    # Thumbnail dilakukan setelah upload video.
     thumbnail_success = upload_thumbnail(
         youtube,
         video_id
@@ -461,7 +394,6 @@ def main():
         "w",
         encoding="utf-8"
     ) as file:
-
         json.dump(
             result,
             file,
