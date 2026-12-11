@@ -2,6 +2,7 @@ import os
 import re
 import json
 import time
+import random
 import urllib.request
 import urllib.error
 from pathlib import Path
@@ -12,10 +13,7 @@ from pathlib import Path
 
 BASE_URL = "https://generativelanguage.googleapis.com/v1beta"
 API_KEY = os.environ.get("GEMINI_API_KEY", "").strip()
-TOPIC = os.environ.get(
-    "VIDEO_TOPIC",
-    "Mengapa Bumi Semakin Panas?"
-).strip()
+RAW_TOPIC = os.environ.get("VIDEO_TOPIC", "").strip()
 
 DURATION = int(
     os.environ.get("VIDEO_DURATION", "30")
@@ -23,8 +21,32 @@ DURATION = int(
 
 OUTPUT_DIR = Path("output")
 OUTPUT_FILE = OUTPUT_DIR / "long_script.json"
+HISTORY_FILE = Path("cache/recent_long_topics.json")
 
 WORDS_PER_MINUTE = 130
+
+TOPIC_CATEGORIES = [
+    "sejarah peradaban kuno, reruntuhan, dan artefak nyata",
+    "fenomena biologi, evolusi, dan perilaku hewan unik",
+    "sejarah rekayasa, mesin raksasa, dan penemuan teknologi",
+    "geologi, letusan gunung api, gempa bumi, dan misteri palung laut",
+    "sejarah pelayaran, ekspedisi samudra, dan peta kuno",
+    "sejarah kedokteran, wabah masa lalu, dan penemuan ilmiah",
+    "arsitektur bersejarah, terowongan, dan megastruktur dunia",
+    "fenomena astronomi, tata surya, dan pengamatan langit",
+    "ekologi, perubahan lanskap alam, dan iklim bumi",
+    "sejarah ekonomi, perdagangan rempah/jalur sutra, dan mata uang kuno",
+    "bahasa, sistem tulisan kuno, dan evolusi komunikasi manusia",
+    "fenomena cuaca ekstrem dan dinamika atmosfer bumi"
+]
+
+DOCUMENTARY_ANGLES = [
+    "penelusuran kronologis dari awal mula hingga dampak modern",
+    "studi kasus nyata dan fakta ilmiah di balik fenomena tersebut",
+    "miskonsepsi populer yang diluruskan berdasarkan bukti",
+    "proses teknis di balik layar dan tantangan terbesarnya",
+    "jejak dampaknya terhadap kehidupan manusia dan peradaban"
+]
 
 if not API_KEY:
     raise RuntimeError(
@@ -37,6 +59,65 @@ if DURATION not in [5, 10, 15, 20, 30]:
     )
 
 OUTPUT_DIR.mkdir(exist_ok=True)
+HISTORY_FILE.parent.mkdir(parents=True, exist_ok=True)
+
+
+# ==========================================
+# RIWAYAT & PEMILIHAN TOPIK BERVARIASI
+# ==========================================
+
+def load_recent_topics():
+    if HISTORY_FILE.exists():
+        try:
+            loaded = json.loads(
+                HISTORY_FILE.read_text(encoding="utf-8")
+            )
+            if isinstance(loaded, list):
+                return [str(item).strip() for item in loaded if str(item).strip()]
+        except Exception:
+            pass
+    return []
+
+
+def save_recent_topic(topic_text):
+    topics = load_recent_topics()
+    topics.append(topic_text)
+    topics = topics[-30:]
+    HISTORY_FILE.write_text(
+        json.dumps(topics, ensure_ascii=False, indent=2),
+        encoding="utf-8"
+    )
+
+
+def pick_varied_topic_and_angle(recent_topics):
+    if RAW_TOPIC:
+        chosen_category = random.choice(TOPIC_CATEGORIES)
+        chosen_angle = random.choice(DOCUMENTARY_ANGLES)
+        return RAW_TOPIC, chosen_category, chosen_angle
+
+    recent_lower = {t.lower() for t in recent_topics[-15:]}
+    fresh_categories = [
+        c for c in TOPIC_CATEGORIES
+        if c.lower() not in recent_lower
+    ]
+    pool = fresh_categories if fresh_categories else TOPIC_CATEGORIES
+    chosen_category = random.choice(pool)
+    chosen_angle = random.choice(DOCUMENTARY_ANGLES)
+    return chosen_category, chosen_category, chosen_angle
+
+
+recent_topics = load_recent_topics()
+TOPIC, CHOSEN_CATEGORY, CHOSEN_ANGLE = pick_varied_topic_and_angle(
+    recent_topics
+)
+
+avoid_clause = ""
+if recent_topics:
+    avoid_clause = (
+        "\nHINDARI mengulang topik atau judul yang sama/mirip dengan daftar berikut: "
+        + "; ".join(recent_topics[-12:])
+        + "."
+    )
 
 
 # ==========================================
@@ -124,7 +205,7 @@ def ask_gemini(model, prompt):
             }
         ],
         "generationConfig": {
-            "temperature": 0.7,
+            "temperature": 0.85,
             "maxOutputTokens": 8192,
             "responseMimeType": "application/json"
         }
@@ -223,8 +304,15 @@ def generate_chapter(
 Kamu adalah penulis dokumenter YouTube profesional
 berbahasa Indonesia.
 
-TOPIK VIDEO:
+TOPIK / KATEGORI UTAMA:
 {TOPIC}
+
+KATEGORI VARIASI:
+{CHOSEN_CATEGORY}
+
+SUDUT PANDANG DOKUMENTER:
+{CHOSEN_ANGLE}
+{avoid_clause}
 
 DURASI TOTAL:
 {DURATION} menit.
@@ -238,7 +326,9 @@ Usahakan minimal 90 persen dari target kata.
 
 TUGAS:
 Buat satu bab dokumenter yang menarik,
-informatif, mendalam, dan mudah dipahami.
+informatif, mendalam, dan mudah dipahami. Jika topik utama
+bersifat kategori luas, tentukan satu subtopik spesifik yang
+faktual dan menarik untuk dibahas secara mendalam.
 
 KETENTUAN NASKAH:
 
@@ -269,6 +359,7 @@ dalam bahasa Inggris yang relevan dengan bab ini.
 FORMAT JAWABAN WAJIB JSON:
 
 {{
+  "video_title": "Judul video spesifik dan menarik",
   "chapter_title": "Judul bab",
   "chapter_summary": "Ringkasan isi bab",
   "narration": "Narasi lengkap bab",
@@ -316,6 +407,9 @@ Jangan menambahkan teks di luar JSON.
                 result["actual_words"] = len(
                     narration.split()
                 )
+                result["video_title"] = str(
+                    result.get("video_title", "")
+                ).strip()
                 result["chapter_title"] = str(
                     result.get("chapter_title", f"Bab {number}")
                 ).strip()
@@ -394,7 +488,8 @@ def main():
     print("AI YOUTUBE LONG VIDEO SCRIPT GENERATOR")
     print("=" * 50)
 
-    print("Topik:", TOPIC)
+    print("Topik / Kategori:", TOPIC)
+    print("Sudut pandang:", CHOSEN_ANGLE)
     print("Durasi target:", DURATION, "menit")
 
     models = get_gemini_models()
@@ -403,6 +498,8 @@ def main():
 
     script = {
         "title": TOPIC,
+        "topic_category": CHOSEN_CATEGORY,
+        "documentary_angle": CHOSEN_ANGLE,
         "duration_minutes": DURATION,
         "language": "Indonesian",
         "models_tried": models,
@@ -415,6 +512,9 @@ def main():
             chapter,
             len(chapter_plan)
         )
+
+        if chapter["chapter_number"] == 1 and result.get("video_title"):
+            script["title"] = result["video_title"]
 
         script["chapters"].append(result)
         save_script(script)
@@ -441,12 +541,14 @@ def main():
     )
 
     save_script(script)
+    save_recent_topic(script["title"])
 
     print()
     print("=" * 50)
     print("PEMBUATAN NASKAH SELESAI")
     print("=" * 50)
 
+    print("Judul akhir:", script["title"])
     print("Jumlah bab:", len(script["chapters"]))
     print("Total kata:", total_words)
     print(
