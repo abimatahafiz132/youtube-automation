@@ -16,7 +16,7 @@ from html import unescape
 
 
 # ==================================================
-# 1. PENGATURAN VIDEO PANJANG (16:9)
+# 1. PENGATURAN VIDEO PANJANG (16:9, 30+ MENIT)
 # ==================================================
 
 OUTPUT = Path("output")
@@ -40,15 +40,15 @@ FPS = int(os.getenv("VIDEO_FPS", "30"))
 MAX_IMAGES = int(os.getenv("MAX_IMAGES", "16"))
 MIN_IMAGES = int(os.getenv("MIN_IMAGES", "4"))
 
-X264_PRESET = os.getenv("X264_PRESET", "fast").strip()
-X264_CRF = os.getenv("X264_CRF", "19").strip()
+X264_PRESET = os.getenv("X264_PRESET", "veryfast").strip()
+X264_CRF = os.getenv("X264_CRF", "20").strip()
 
 # Transisi crossfade antar adegan (detik)
 XFADE_DURATION = float(os.getenv("XFADE_DURATION", "0.5"))
 
 # Musik latar opsional (file lokal di repo, misal assets/bgm.mp3)
 BGM_FILE = os.getenv("BGM_FILE", "assets/bgm.mp3").strip()
-BGM_VOLUME = float(os.getenv("BGM_VOLUME", "0.08"))
+BGM_VOLUME = float(os.getenv("BGM_VOLUME", "0.07"))
 
 # Sumber gambar & AI
 API_URL = "https://commons.wikimedia.org/w/api.php"
@@ -90,10 +90,10 @@ FICTION_IMAGE_STYLE = (
     "widescreen 16:9 composition, detailed environment, no text, no watermark, no logo"
 )
 
-ZOOM_MAX = 1.18
+ZOOM_MAX = 1.16
 
 # Subtitle (opsional untuk video panjang; aktifkan dengan ENABLE_SUBTITLES=true)
-ENABLE_SUBTITLES = os.getenv("ENABLE_SUBTITLES", "true").lower().strip() in ("1", "true", "yes")
+ENABLE_SUBTITLES = os.getenv("ENABLE_SUBTITLES", "false").lower().strip() in ("1", "true", "yes")
 SUBTITLE_MAX_WORDS = int(os.getenv("SUBTITLE_MAX_WORDS", "7"))
 FONT_NAME = os.getenv("SUBTITLE_FONT", "DejaVu Sans").strip()
 FONT_SIZE = int(os.getenv("SUBTITLE_SIZE", "42"))
@@ -176,7 +176,7 @@ if isinstance(raw_scenes, list) and raw_scenes:
         if isinstance(sc, dict):
             nar = re.sub(r"\s+", " ", str(sc.get("narration", "")).strip())
             vq = re.sub(r"\s+", " ", str(sc.get("visual_query", "")).strip())
-            chap = re.sub(r"\s+", " ", str(sc.get("chapter_title", f"Bagian {idx}")).strip())
+            chap = re.sub(r"\s+", " ", str(sc.get("chapter_title", f"Bab {idx}")).strip())
             if nar or vq:
                 scenes.append({
                     "scene": idx,
@@ -203,7 +203,7 @@ if not scenes:
     for idx, sent in enumerate(sentences, start=1):
         scenes.append({
             "scene": idx,
-            "chapter_title": f"Bagian {idx}",
+            "chapter_title": f"Bab {idx}",
             "narration": sent,
             "visual_query": fallback_queries[(idx - 1) % len(fallback_queries)]
         })
@@ -729,12 +729,11 @@ while len(active_scenes) < len(images):
     n = len(active_scenes) + 1
     active_scenes.append({
         "scene": n,
-        "chapter_title": f"Bagian {n}",
+        "chapter_title": f"Bab {n}",
         "narration": "",
         "visual_query": queries[n - 1] if n - 1 < len(queries) else title
     })
 
-# Gunakan durasi dari audio_meta.json jika tersedia, lalu sesuaikan ke total_duration
 meta_scenes = audio_meta.get("scenes", []) if isinstance(audio_meta, dict) else []
 meta_total = float(audio_meta.get("total_duration", 0.0) or 0.0) if isinstance(audio_meta, dict) else 0.0
 
@@ -743,7 +742,6 @@ if len(meta_scenes) == len(active_scenes) and meta_total > 0:
     scale = total_duration / meta_total
     for i, ms in enumerate(meta_scenes):
         dur = float(ms.get("duration", 0.0) or 0.0) * scale
-        # Tambahkan porsi jeda antar adegan bila ada
         if i < len(meta_scenes) - 1:
             next_start = float(meta_scenes[i + 1].get("start", 0.0) or 0.0) * scale
             cur_end = (float(ms.get("start", 0.0) or 0.0) * scale) + dur
@@ -873,7 +871,6 @@ print("\nMERENDER VISUAL PER ADEGAN...")
 
 for idx, (img_path, sc_dur) in enumerate(zip(images, scene_durations)):
     out_clip = SCENE_RENDER_DIR / f"scene_{idx:02d}.mp4"
-    # Tambah sedikit buffer durasi bila memakai crossfade antar adegan
     extra_pad = XFADE_DURATION if (len(images) > 1 and XFADE_DURATION > 0 and idx < len(images) - 1) else 0.0
     frames = max(1, math.ceil((sc_dur + extra_pad) * FPS))
 
@@ -928,7 +925,6 @@ if len(scene_videos) == 1 or XFADE_DURATION <= 0:
         check=True
     )
 else:
-    # Gabungkan klip dengan transisi crossfade bertahap
     inputs = []
     for sv in scene_videos:
         inputs.extend(["-i", str(sv)])
