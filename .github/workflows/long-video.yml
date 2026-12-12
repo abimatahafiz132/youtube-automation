@@ -3,14 +3,14 @@ name: Create Long Fiction Video
 on:
   workflow_dispatch:
     inputs:
-      scene_count:
-        description: "Jumlah bab/adegan cerita"
+      chapter_count:
+        description: "Jumlah bab cerita (default 12)"
         required: false
         default: "12"
-      target_words:
-        description: "Target panjang narasi (jumlah kata)"
+      words_per_chapter:
+        description: "Target kata per bab (default 360)"
         required: false
-        default: "700"
+        default: "360"
       privacy_status:
         description: "Status privasi YouTube (private, unlisted, public)"
         required: false
@@ -25,7 +25,7 @@ on:
 jobs:
   build-long-fiction:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 120
 
     steps:
       - name: Checkout repository
@@ -46,9 +46,9 @@ jobs:
         with:
           path: |
             cache/
-          key: long-fiction-cache-${{ runner.os }}-${{ github.run_id }}
+          key: long-fiction-30m-cache-${{ runner.os }}-${{ github.run_id }}
           restore-keys: |
-            long-fiction-cache-${{ runner.os }}-
+            long-fiction-30m-cache-${{ runner.os }}-
 
       - name: Install Python dependencies
         run: |
@@ -58,11 +58,11 @@ jobs:
           fi
           pip install edge-tts
 
-      - name: Generate free-theme fiction script
+      - name: Generate 30m+ free-theme fiction script
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-          SCENE_COUNT: ${{ github.event.inputs.scene_count || '12' }}
-          TARGET_WORDS: ${{ github.event.inputs.target_words || '700' }}
+          CHAPTER_COUNT: ${{ github.event.inputs.chapter_count || '12' }}
+          WORDS_PER_CHAPTER: ${{ github.event.inputs.words_per_chapter || '360' }}
         run: python generate_long.py
 
       - name: Generate long-form narration audio
@@ -70,6 +70,8 @@ jobs:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           AUDIO_PROVIDER: ${{ vars.AUDIO_PROVIDER || 'auto' }}
           EDGE_VOICE: ${{ vars.EDGE_VOICE || 'id-ID-ArdiNeural' }}
+          EDGE_RATE: ${{ vars.EDGE_RATE || '-4%' }}
+          EDGE_PITCH: ${{ vars.EDGE_PITCH || '+0Hz' }}
           GEMINI_TTS_MODEL: ${{ vars.GEMINI_TTS_MODEL || 'gemini-2.5-flash-preview-tts' }}
           GEMINI_VOICE: ${{ vars.GEMINI_VOICE || 'Charon' }}
         run: python generate_long_audio.py
@@ -82,9 +84,10 @@ jobs:
           WM_USER_AGENT: ${{ vars.WM_USER_AGENT }}
           AI_IMAGE_PROVIDER: ${{ vars.AI_IMAGE_PROVIDER || 'auto' }}
           GEMINI_IMAGE_MODEL: ${{ vars.GEMINI_IMAGE_MODEL || 'gemini-2.5-flash-image' }}
-          X264_PRESET: ${{ vars.X264_PRESET || 'fast' }}
-          X264_CRF: ${{ vars.X264_CRF || '19' }}
-          ENABLE_SUBTITLES: ${{ vars.ENABLE_SUBTITLES || 'true' }}
+          MAX_IMAGES: ${{ vars.MAX_IMAGES || '16' }}
+          X264_PRESET: ${{ vars.X264_PRESET || 'veryfast' }}
+          X264_CRF: ${{ vars.X264_CRF || '20' }}
+          ENABLE_SUBTITLES: ${{ vars.ENABLE_SUBTITLES || 'false' }}
         run: python render_long.py
 
       - name: Generate thumbnail
@@ -98,7 +101,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: long-fiction-output-${{ github.run_number }}
+          name: long-fiction-30m-output-${{ github.run_number }}
           path: |
             output/script.json
             output/audio_meta.json
