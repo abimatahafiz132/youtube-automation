@@ -1,36 +1,34 @@
-
-name: AI YouTube Long Video Generator
+name: Create Long Fiction Video
 
 on:
   workflow_dispatch:
     inputs:
-      topic:
-        description: "Topik video"
-        required: true
-        type: string
-        default: "Mengapa Bumi Semakin Panas?"
-      duration:
-        description: "Durasi video dalam menit"
-        required: true
-        type: choice
-        options:
-          - "5"
-          - "10"
-          - "15"
-          - "20"
-          - "30"
-        default: "30"
-
-permissions:
-  contents: read
+      scene_count:
+        description: "Jumlah bab/adegan cerita"
+        required: false
+        default: "12"
+      target_words:
+        description: "Target panjang narasi (jumlah kata)"
+        required: false
+        default: "700"
+      privacy_status:
+        description: "Status privasi YouTube (private, unlisted, public)"
+        required: false
+        default: "private"
+      upload_video:
+        description: "Upload otomatis ke YouTube? (true/false)"
+        required: false
+        default: "true"
+  schedule:
+    - cron: "0 6 * * *"
 
 jobs:
-  generate-long-video:
+  build-long-fiction:
     runs-on: ubuntu-latest
-    timeout-minutes: 360
+    timeout-minutes: 45
 
     steps:
-      - name: Download repository
+      - name: Checkout repository
         uses: actions/checkout@v4
 
       - name: Setup Python
@@ -38,42 +36,84 @@ jobs:
         with:
           python-version: "3.11"
 
-      - name: Install FFmpeg
+      - name: Install FFmpeg & fonts
         run: |
           sudo apt-get update
-          sudo apt-get install -y ffmpeg
+          sudo apt-get install -y ffmpeg fonts-dejavu-core
 
-      - name: Install Python packages
+      - name: Restore cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            cache/
+          key: long-fiction-cache-${{ runner.os }}-${{ github.run_id }}
+          restore-keys: |
+            long-fiction-cache-${{ runner.os }}-
+
+      - name: Install Python dependencies
         run: |
-          pip install -r requirements.txt
+          python -m pip install --upgrade pip
+          if [ -f requirements.txt ]; then
+            pip install -r requirements.txt
+          fi
+          pip install edge-tts
 
-      - name: Generate long video script
+      - name: Generate free-theme fiction script
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-          VIDEO_TOPIC: ${{ inputs.topic }}
-          VIDEO_DURATION: ${{ inputs.duration }}
-        run: |
-          python generate_long.py
+          SCENE_COUNT: ${{ github.event.inputs.scene_count || '12' }}
+          TARGET_WORDS: ${{ github.event.inputs.target_words || '700' }}
+        run: python generate_long.py
 
-      - name: Render long video
+      - name: Generate long-form narration audio
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-        run: |
-          python render_long.py
+          AUDIO_PROVIDER: ${{ vars.AUDIO_PROVIDER || 'auto' }}
+          EDGE_VOICE: ${{ vars.EDGE_VOICE || 'id-ID-ArdiNeural' }}
+          GEMINI_TTS_MODEL: ${{ vars.GEMINI_TTS_MODEL || 'gemini-2.5-flash-preview-tts' }}
+          GEMINI_VOICE: ${{ vars.GEMINI_VOICE || 'Charon' }}
+        run: python generate_long_audio.py
 
-      - name: Upload long video
+      - name: Render long-form fiction video
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          PEXELS_API_KEY: ${{ secrets.PEXELS_API_KEY }}
+          PIXABAY_API_KEY: ${{ secrets.PIXABAY_API_KEY }}
+          WM_USER_AGENT: ${{ vars.WM_USER_AGENT }}
+          AI_IMAGE_PROVIDER: ${{ vars.AI_IMAGE_PROVIDER || 'auto' }}
+          GEMINI_IMAGE_MODEL: ${{ vars.GEMINI_IMAGE_MODEL || 'gemini-2.5-flash-image' }}
+          X264_PRESET: ${{ vars.X264_PRESET || 'fast' }}
+          X264_CRF: ${{ vars.X264_CRF || '19' }}
+          ENABLE_SUBTITLES: ${{ vars.ENABLE_SUBTITLES || 'true' }}
+        run: python render_long.py
+
+      - name: Generate thumbnail
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          AI_IMAGE_PROVIDER: ${{ vars.AI_IMAGE_PROVIDER || 'auto' }}
+          GEMINI_IMAGE_MODEL: ${{ vars.GEMINI_IMAGE_MODEL || 'gemini-2.5-flash-image' }}
+        run: python thumbnail_long.py
+
+      - name: Upload artifact (backup & inspection)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: long-fiction-output-${{ github.run_number }}
+          path: |
+            output/script.json
+            output/audio_meta.json
+            output/thumbnail.jpg
+            output/long_video.mp4
+            output/visual_credits.txt
+          retention-days: 7
+          if-no-files-found: ignore
+
+      - name: Upload to YouTube
+        if: ${{ github.event.inputs.upload_video != 'false' }}
         env:
           YOUTUBE_CLIENT_ID: ${{ secrets.YOUTUBE_CLIENT_ID }}
           YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
           YOUTUBE_REFRESH_TOKEN: ${{ secrets.YOUTUBE_REFRESH_TOKEN }}
-        run: |
-          python upload_long.py
-
-      - name: Save output files
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: long-video-output
-          path: output/
-          if-no-files-found: ignore
-          retention-days: 7
+          YOUTUBE_PRIVACY: ${{ github.event.inputs.privacy_status || vars.YOUTUBE_PRIVACY || 'private' }}
+          YOUTUBE_CATEGORY_ID: ${{ vars.YOUTUBE_CATEGORY_ID || '24' }}
+        run: python upload_long.py
