@@ -15,11 +15,12 @@ if not API_KEY:
         "GEMINI_API_KEY belum disetel di GitHub Secrets"
     )
 
-SCENE_COUNT = int(os.environ.get("SCENE_COUNT", "12"))
-TARGET_WORDS = int(os.environ.get("TARGET_WORDS", "700"))
-MIN_WORDS = max(150, int(TARGET_WORDS * 0.7))
+CHAPTER_COUNT = int(os.environ.get("CHAPTER_COUNT", "12"))
+WORDS_PER_CHAPTER = int(os.environ.get("WORDS_PER_CHAPTER", "360"))
+TOTAL_TARGET_WORDS = CHAPTER_COUNT * WORDS_PER_CHAPTER
+MIN_TOTAL_WORDS = int(TOTAL_TARGET_WORDS * 0.72)
 
-HISTORY_FILE = Path("cache/recent_fiction_long_titles.json")
+HISTORY_FILE = Path("cache/recent_fiction_30m_titles.json")
 HISTORY_FILE.parent.mkdir(parents=True, exist_ok=True)
 
 
@@ -37,7 +38,7 @@ def load_recent_titles():
 def save_recent_title(title_text):
     titles = load_recent_titles()
     titles.append(title_text)
-    titles = titles[-35:]
+    titles = titles[-40:]
     HISTORY_FILE.write_text(
         json.dumps(titles, ensure_ascii=False, indent=2),
         encoding="utf-8"
@@ -54,20 +55,20 @@ FREE_THEME_SEEDS = [
     "latar sejarah rekaan atau kota tua penuh teka-teki",
     "horor psikologis halus atau supranatural atmosferik",
     "petualangan di alam liar, lautan, atau pegunungan",
-    "komedi situasi unik atau ironi kehidupan"
+    "drama keluarga, rahasia masa lalu, atau takdir"
 ]
 
 POV_OPTIONS = [
-    "sudut pandang orang pertama ('aku') yang intim",
-    "sudut pandang orang ketiga terbatas yang fokus pada satu tokoh utama",
-    "narator pencerita yang mengalir seperti mendongengkan kisah pada pendengar"
+    "sudut pandang orang pertama ('aku') yang intim dan reflektif",
+    "sudut pandang orang ketiga terbatas yang dekat dengan batin tokoh utama",
+    "narator pencerita yang mengalir seperti mendongengkan kisah panjang"
 ]
 
 TONE_OPTIONS = [
     "penuh rasa ingin tahu dan ketegangan bertahap",
-    "hangat, reflektif, dan menyentuh emosi",
-    "gelap, misterius, dan penuh kejutan",
-    "hidup, imajinatif, dan dinamis"
+    "hangat, mendalam, dan menyentuh emosi",
+    "misterius, atmosferik, dan penuh kejutan",
+    "imajinatif, hidup, dan kaya detail"
 ]
 
 recent_titles = load_recent_titles()
@@ -79,14 +80,10 @@ avoid_clause = ""
 if recent_titles:
     avoid_clause = (
         "\nJANGAN gunakan judul, premis, atau ide cerita yang sama atau mirip dengan cerita berikut: "
-        + "; ".join(recent_titles[-18:])
+        + "; ".join(recent_titles[-20:])
         + "."
     )
 
-
-# ==========================================
-# CARI MODEL YANG TERSEDIA
-# ==========================================
 
 def get_models():
     url = BASE_URL + "/models?pageSize=1000"
@@ -118,8 +115,6 @@ if not models:
 
 def model_priority(name):
     n = name.lower()
-    if "flash-lite" in n:
-        return 50
     if "3.1" in n:
         return 10
     if "3" in n:
@@ -128,6 +123,8 @@ def model_priority(name):
         return 30
     if "2.0" in n:
         return 40
+    if "flash-lite" in n:
+        return 50
     if "latest" in n:
         return 60
     return 70
@@ -138,44 +135,117 @@ print("Model tersedia:", models)
 print("Inspirasi tema bebas:", theme_inspiration)
 print("Sudut pandang:", pov_choice)
 print("Nuansa:", tone_choice)
+print(f"Target panjang: {CHAPTER_COUNT} bab x ~{WORDS_PER_CHAPTER} kata = ~{TOTAL_TARGET_WORDS} kata")
+
+
+def call_gemini(model: str, prompt_text: str, temperature: float = 0.9, json_mode: bool = False) -> str:
+    url = f"{BASE_URL}/models/{model}:generateContent"
+    gen_cfg = {"temperature": temperature}
+    if json_mode:
+        gen_cfg["responseMimeType"] = "application/json"
+
+    payload = {
+        "contents": [{"parts": [{"text": prompt_text}]}],
+        "generationConfig": gen_cfg
+    }
+
+    last_err = None
+    for attempt in range(3):
+        try:
+            req = urllib.request.Request(
+                url,
+                data=json.dumps(payload).encode("utf-8"),
+                headers={
+                    "Content-Type": "application/json",
+                    "x-goog-api-key": API_KEY
+                },
+                method="POST"
+            )
+            with urllib.request.urlopen(req, timeout=240) as resp:
+                result = json.loads(resp.read().decode("utf-8"))
+
+            candidates = result.get("candidates", [])
+            if not candidates:
+                raise ValueError("Respons Gemini tidak memiliki candidates.")
+            parts = candidates[0].get("content", {}).get("parts", [])
+            if not parts or "text" not in parts[0]:
+                raise ValueError("Respons Gemini tidak memiliki teks.")
+            return parts[0]["text"]
+        except urllib.error.HTTPError as e:
+            err_body = e.read().decode("utf-8", errors="replace")
+            last_err = f"HTTP {e.code}: {err_body[:400]}"
+            if e.code == 403:
+                raise RuntimeError("Akses ditolak (HTTP 403). Periksa GEMINI_API_KEY.")
+            if e.code not in (429, 500, 502, 503, 504):
+                raise RuntimeError(last_err)
+            time.sleep(4 * (attempt + 1))
+        except Exception as e:
+            last_err = str(e)
+            time.sleep(2 * (attempt + 1))
+
+    raise RuntimeError(last_err or "Gagal menghubungi Gemini API.")
+
+
+def run_with_model_fallback(prompt_text: str, temperature: float = 0.9, json_mode: bool = False) -> tuple[str, str]:
+    last_err = None
+    for m in models:
+        try:
+            out = call_gemini(m, prompt_text, temperature=temperature, json_mode=json_mode)
+            return out, m
+        except RuntimeError as e:
+            if "403" in str(e):
+                raise
+            print(f"  [Model {m} gagal] {e}")
+            last_err = e
+    raise RuntimeError(f"Semua model gagal: {last_err}")
+
+
+def strip_code_fences(raw_text: str) -> str:
+    text = raw_text.strip()
+    text = re.sub(r"^```(?:json)?\s*", "", text, flags=re.IGNORECASE)
+    text = re.sub(r"\s*```$", "", text)
+    return text.strip()
+
+
+def clean_prose(text: str) -> str:
+    text = strip_code_fences(text)
+    text = re.sub(r"^#+\s+.*$", "", text, flags=re.MULTILINE)
+    text = re.sub(r"^\s*[-*•]\s+", "", text, flags=re.MULTILINE)
+    paragraphs = [re.sub(r"\s+", " ", p).strip() for p in re.split(r"\n\s*\n+", text) if p.strip()]
+    return "\n\n".join(paragraphs).strip()
 
 
 # ==========================================
-# PROMPT CERITA FIKSI BERTEMA BEBAS
+# LANGKAH 1: BUAT KERANGKA CERITA & DAFTAR BAB
 # ==========================================
 
-prompt = f"""
-Buat satu naskah cerita fiksi orisinal berbahasa Indonesia untuk video YouTube berdurasi panjang.
+outline_prompt = f"""
+Rancang satu cerita fiksi orisinal berbahasa Indonesia yang panjang (sekitar {TOTAL_TARGET_WORDS} kata) untuk video YouTube berdurasi minimal 30 menit.
 
-Kebebasan tema:
-Tema cerita BEBAS sepenuhnya. Gunakan "{theme_inspiration}" hanya sebagai pemancing ide awal—Anda bebas mengubah, mencampur, atau memilih tema fiksi apa pun yang paling menarik dan orisinal.
-Gunakan {pov_choice} dengan nuansa {tone_choice}.
+Inspirasi tema bebas (boleh diubah, dicampur, atau dipilih tema fiksi apa pun):
+{theme_inspiration}
+
+Sudut pandang: {pov_choice}
+Nuansa: {tone_choice}
 {avoid_clause}
 
-ATURAN CERITA FIKSI:
-1. Sepenuhnya fiktif dan orisinal (bukan fakta sejarah/sains/berita nyata).
-2. Memiliki alur cerita utuh: pembukaan yang menarik, perkembangan konflik/misteri, titik balik/klimaks, dan penutup yang berkesan.
-3. Panjang total narasi sekitar {TARGET_WORDS} kata (minimal {MIN_WORDS} kata) agar pas untuk video berdurasi panjang.
-4. Gunakan bahasa Indonesia yang alami, hidup, mudah didengar saat dibacakan narator, dan tanpa format bullet/penomoran di dalam narasi.
-5. Bagi cerita menjadi tepat {SCENE_COUNT} bagian/adegan berurutan.
-6. Setiap adegan memiliki:
-   - `chapter_title`: judul singkat bagian (2-5 kata)
-   - `narration`: narasi adegan (sekitar {max(30, TARGET_WORDS // SCENE_COUNT)} kata)
-   - `visual_query`: deskripsi visual singkat dalam BAHASA INGGRIS (4-8 kata, menggambarkan adegan/latar/suasana fiksi tersebut, tanpa kata viral/trending/aesthetic/best/amazing/beautiful)
-7. Sertakan juga `thumbnail_prompt` singkat dalam BAHASA INGGRIS untuk ilustrasi sampul video (tanpa teks di dalam gambar).
+Bagi cerita menjadi tepat {CHAPTER_COUNT} bab berurutan dengan alur yang berkembang dari awal, konflik, pendalaman misteri/emosi, titik balik, klimaks, hingga penutup yang utuh.
+Untuk tiap bab, tentukan `pacing` intonasi suara narator: salah satu dari "tenang", "penasaran", "tegang", "emosional", atau "penutup".
 
 OUTPUT HARUS JSON VALID DENGAN STRUKTUR INI:
 {{
-  "title": "Judul cerita fiksi yang memikat",
-  "description": "Deskripsi video YouTube yang menarik tanpa membocorkan akhir cerita",
-  "hashtags": ["#ceritafiksi", "#fiksi", "#storytime"],
-  "thumbnail_prompt": "cinematic fiction illustration of main story scene, atmospheric lighting, no text",
-  "scenes": [
+  "title": "Judul cerita fiksi yang kuat",
+  "premise": "Ringkasan premis & tokoh utama secara singkat",
+  "description": "Deskripsi YouTube menarik tanpa membocorkan akhir cerita",
+  "hashtags": ["#ceritafiksi", "#fiksi", "#ceritapanjang"],
+  "thumbnail_prompt": "cinematic widescreen fiction illustration, dramatic lighting, no text, no watermark",
+  "chapters": [
     {{
       "scene": 1,
-      "chapter_title": "Judul Bagian 1",
-      "narration": "Isi narasi bagian 1...",
-      "visual_query": "english visual description scene 1"
+      "chapter_title": "Judul Bab 1",
+      "pacing": "tenang",
+      "summary": "Ringkasan kejadian utama di bab ini dan bagaimana terhubung ke bab berikutnya",
+      "visual_query": "english visual description 4-8 words without viral/trending/aesthetic/best/amazing/beautiful"
     }}
   ]
 }}
@@ -183,203 +253,131 @@ OUTPUT HARUS JSON VALID DENGAN STRUKTUR INI:
 Jangan tambahkan teks atau markdown di luar JSON.
 """.strip()
 
+print("\nMembuat kerangka cerita panjang...")
+raw_outline, selected_model = run_with_model_fallback(outline_prompt, temperature=0.95, json_mode=True)
+outline = json.loads(strip_code_fences(raw_outline))
+
+title = re.sub(r"\s+", " ", str(outline.get("title", "Kisah Panjang")).strip())
+premise = re.sub(r"\s+", " ", str(outline.get("premise", "")).strip())
+description = str(outline.get("description", "")).strip()
+thumbnail_prompt = re.sub(
+    r"\s+",
+    " ",
+    str(outline.get("thumbnail_prompt") or f"{title}, atmospheric fiction scene, no text").strip()
+)
+raw_chapters = outline.get("chapters", [])
+if not isinstance(raw_chapters, list) or len(raw_chapters) != CHAPTER_COUNT:
+    raise ValueError(f"Kerangka harus memiliki tepat {CHAPTER_COUNT} bab.")
+
+cleaned_tags = []
+for tag in outline.get("hashtags", []):
+    t = str(tag).strip()
+    if t:
+        if not t.startswith("#"):
+            t = "#" + t.lstrip("#")
+        cleaned_tags.append(t)
 
 # ==========================================
-# GENERATE CONTENT
+# LANGKAH 2: TULIS NARASI TIAP BAB SECARA MENDALAM
 # ==========================================
 
-def generate(model):
-    url = f"{BASE_URL}/models/{model}:generateContent"
-    payload = {
-        "contents": [
-            {
-                "parts": [{"text": prompt}]
-            }
-        ],
-        "generationConfig": {
-            "responseMimeType": "application/json",
-            "temperature": 0.95
-        }
-    }
+scenes = []
+narration_parts = []
+visual_queries = []
+prior_context = premise
 
-    request = urllib.request.Request(
-        url,
-        data=json.dumps(payload).encode("utf-8"),
-        headers={
-            "Content-Type": "application/json",
-            "x-goog-api-key": API_KEY
-        },
-        method="POST"
-    )
+for idx, ch in enumerate(raw_chapters, start=1):
+    ch_title = re.sub(r"\s+", " ", str(ch.get("chapter_title", f"Bab {idx}")).strip())
+    ch_summary = re.sub(r"\s+", " ", str(ch.get("summary", "")).strip())
+    pacing = str(ch.get("pacing", "penasaran")).strip().lower()
+    if pacing not in ("tenang", "penasaran", "tegang", "emosional", "penutup"):
+        pacing = "penasaran"
+    vq = re.sub(r"\s+", " ", str(ch.get("visual_query") or f"{title} chapter {idx} fiction scene").strip())
 
-    with urllib.request.urlopen(request, timeout=180) as response:
-        result = json.loads(response.read().decode("utf-8"))
+    min_ch_words = max(200, int(WORDS_PER_CHAPTER * 0.75))
+    chapter_prompt = f"""
+Tulis narasi lengkap untuk Bab {idx} dari {CHAPTER_COUNT} berjudul "{ch_title}" dari cerita fiksi berjudul "{title}".
 
-    candidates = result.get("candidates", [])
-    if not candidates:
-        raise ValueError("Respons Gemini tidak memiliki candidates.")
+Sudut pandang: {pov_choice}
+Nuansa keseluruhan: {tone_choice}
+Irama/intonasi bab ini: {pacing}
 
-    parts = candidates[0].get("content", {}).get("parts", [])
-    if not parts or "text" not in parts[0]:
-        raise ValueError("Respons Gemini tidak memiliki teks.")
+Konteks sejauh ini:
+{prior_context[-900:]}
 
-    return parts[0]["text"]
+Rencana kejadian Bab {idx}:
+{ch_summary}
 
+ATURAN PENULISAN UNTUK AUDIO & DURASI PANJANG:
+1. Panjang narasi bab ini sekitar {WORDS_PER_CHAPTER} kata (minimal {min_ch_words} kata).
+2. Tulis dalam bahasa Indonesia yang mengalir, jelas, hidup, dan kaya dialog/suasana/detail adegan agar enak didengarkan sebagai audiobook/cerita panjang.
+3. Gunakan tanda baca (koma, titik, tanda seru, tanda tanya) secara wajar agar pengisi suara/TTS memiliki jeda napas dan penekanan kalimat yang alami.
+4. Hindari kalimat yang terlalu berbelit tanpa titik/koma, dan jangan gunakan bullet/penomoran/judul bab di dalam isi narasi.
+5. Akhiri bab dengan transisi yang halus menuju bagian berikutnya (kecuali bab terakhir yang harus menutup cerita dengan tuntas).
 
-def strip_code_fences(raw_text):
-    text = raw_text.strip()
-    text = re.sub(r"^```(?:json)?\s*", "", text, flags=re.IGNORECASE)
-    text = re.sub(r"\s*```$", "", text)
-    return text.strip()
+Tulis hanya isi narasi Bab {idx} saja.
+""".strip()
 
+    print(f"Menulis Bab {idx}/{CHAPTER_COUNT}: {ch_title} (target ~{WORDS_PER_CHAPTER} kata)...")
+    raw_nar, _ = run_with_model_fallback(chapter_prompt, temperature=0.88, json_mode=False)
+    nar = clean_prose(raw_nar)
 
-def validate_and_normalize(candidate):
-    required = ["title", "description", "hashtags", "scenes"]
-    for key in required:
-        if key not in candidate:
-            raise ValueError(f"JSON tidak memiliki field: {key}")
+    if len(nar.split()) < min_ch_words:
+        expand_prompt = f"""
+Lanjutkan dan perdalam narasi berikut tanpa mengulang kalimat yang sudah ada, dengan gaya dan sudut pandang yang sama, hingga mencapai minimal {min_ch_words} kata secara keseluruhan:
 
-    title = str(candidate["title"]).strip()
-    description = str(candidate["description"]).strip()
-    hashtags = candidate["hashtags"]
-    scenes = candidate["scenes"]
-    thumbnail_prompt = re.sub(
-        r"\s+",
-        " ",
-        str(candidate.get("thumbnail_prompt", f"{title} fiction story illustration, dramatic lighting, no text")).strip()
-    )
+{nar}
+""".strip()
+        extra_raw, _ = run_with_model_fallback(expand_prompt, temperature=0.85, json_mode=False)
+        extra_clean = clean_prose(extra_raw)
+        if extra_clean:
+            nar = (nar + "\n\n" + extra_clean).strip()
 
-    if not title:
-        raise ValueError("Judul cerita kosong.")
-    if not isinstance(hashtags, list) or not hashtags:
-        raise ValueError("Field 'hashtags' harus berupa list tidak kosong.")
-    if not isinstance(scenes, list) or len(scenes) != SCENE_COUNT:
-        raise ValueError(
-            f"Field 'scenes' harus berisi tepat {SCENE_COUNT} adegan."
-        )
+    scenes.append({
+        "scene": idx,
+        "chapter_title": ch_title,
+        "pacing": pacing,
+        "narration": nar,
+        "visual_query": vq
+    })
+    narration_parts.append(nar)
+    visual_queries.append(vq)
 
-    cleaned_scenes = []
-    narration_parts = []
-    visual_queries = []
+    tail_sentences = " ".join(re.split(r"(?<=[.!?])\s+", nar)[-3:]).strip()
+    prior_context = f"{ch_title}: {tail_sentences}"
 
-    for idx, sc in enumerate(scenes, start=1):
-        if not isinstance(sc, dict):
-            raise ValueError(f"Adegan ke-{idx} bukan object.")
+full_narration = "\n\n".join(narration_parts).strip()
+total_words = len(full_narration.split())
 
-        chapter_title = re.sub(
-            r"\s+", " ", str(sc.get("chapter_title", f"Bagian {idx}")).strip()
-        )
-        nar = re.sub(r"\s+", " ", str(sc.get("narration", "")).strip())
-        vq = re.sub(r"\s+", " ", str(sc.get("visual_query", "")).strip())
-
-        if not nar:
-            raise ValueError(f"Narasi adegan ke-{idx} kosong.")
-        if not vq:
-            raise ValueError(f"Visual query adegan ke-{idx} kosong.")
-
-        cleaned_scenes.append({
-            "scene": idx,
-            "chapter_title": chapter_title,
-            "narration": nar,
-            "visual_query": vq
-        })
-        narration_parts.append(nar)
-        visual_queries.append(vq)
-
-    full_narration = "\n\n".join(narration_parts).strip()
-    word_count = len(full_narration.split())
-    if word_count < MIN_WORDS:
-        raise ValueError(
-            f"Cerita terlalu pendek ({word_count} kata, minimal {MIN_WORDS} kata)."
-        )
-
-    cleaned_tags = []
-    for tag in hashtags:
-        t = str(tag).strip()
-        if t:
-            if not t.startswith("#"):
-                t = "#" + t.lstrip("#")
-            cleaned_tags.append(t)
-
-    return {
-        "format": "longform_free_fiction",
-        "title": title,
-        "theme_seed": theme_inspiration,
-        "pov": pov_choice,
-        "tone": tone_choice,
-        "thumbnail_prompt": thumbnail_prompt,
-        "narration": full_narration,
-        "description": description,
-        "hashtags": cleaned_tags,
-        "visual_queries": visual_queries,
-        "scenes": cleaned_scenes
-    }
-
-
-# ==========================================
-# COBA MODEL SECARA BERGANTIAN
-# ==========================================
-
-data = None
-selected_model = None
-last_error = None
-
-for model in models:
-    print("\nMencoba model:", model)
-
-    for attempt in range(2):
-        try:
-            raw = generate(model)
-            parsed = json.loads(strip_code_fences(raw))
-            data = validate_and_normalize(parsed)
-            selected_model = model
-            break
-
-        except urllib.error.HTTPError as e:
-            error_text = e.read().decode("utf-8", errors="replace")
-            print("HTTP:", e.code)
-            print(error_text[:1000])
-            last_error = error_text
-
-            if e.code == 403:
-                raise RuntimeError(
-                    "Akses ditolak (HTTP 403). Periksa izin/kuota GEMINI_API_KEY."
-                )
-
-            if e.code not in (429, 500, 502, 503, 504):
-                break
-
-            time.sleep(3 * (attempt + 1))
-
-        except Exception as e:
-            print("Gagal:", str(e))
-            last_error = str(e)
-            time.sleep(1.5)
-
-    if data:
-        break
-
-
-if not data:
+if total_words < MIN_TOTAL_WORDS:
     raise RuntimeError(
-        "Semua model gagal membuat cerita fiksi. " + str(last_error)
+        f"Total narasi terlalu pendek ({total_words} kata, minimal {MIN_TOTAL_WORDS} kata)."
     )
 
-
-# ==========================================
-# SIMPAN HASIL & RIWAYAT JUDUL
-# ==========================================
+data = {
+    "format": "longform_fiction_30m",
+    "title": title,
+    "theme_seed": theme_inspiration,
+    "pov": pov_choice,
+    "tone": tone_choice,
+    "thumbnail_prompt": thumbnail_prompt,
+    "narration": full_narration,
+    "description": description,
+    "hashtags": cleaned_tags,
+    "visual_queries": visual_queries,
+    "scenes": scenes
+}
 
 os.makedirs("output", exist_ok=True)
 output_file = os.path.join("output", "script.json")
-
 with open(output_file, "w", encoding="utf-8") as f:
     json.dump(data, f, ensure_ascii=False, indent=2)
 
-save_recent_title(data["title"])
+save_recent_title(title)
 
-print("\nCERITA FIKSI BERTEMA BEBAS BERHASIL DIBUAT!")
-print("Model:", selected_model)
-print("Judul:", data["title"])
-print("Jumlah kata:", len(data["narration"].split()))
-print("Jumlah adegan:", len(data["scenes"]))
+est_minutes = total_words / 138.0
+print("\nCERITA FIKSI PANJANG BERHASIL DIBUAT!")
+print(f"Model utama : {selected_model}")
+print(f"Judul       : {title}")
+print(f"Jumlah bab  : {len(scenes)}")
+print(f"Total kata  : {total_words} kata (estimasi durasi suara ~{est_minutes:.1f} menit)")
